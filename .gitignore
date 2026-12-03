@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.venv/
+examples/**/*.html
+# review saves: Emacs numbered backups and the sidecar lock
+*.~[0-9]*~
+.*.lock

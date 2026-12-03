@@ -1,0 +1,66 @@
+<main id="panels" class="panels" data-class:compare="$cmp">
+  {% if not variants %}<p class="empty">У робочій папці ще немає варіантів (variants/&lt;id&gt;/variant.yaml).</p>{% endif %}
+  {% for v in variants %}
+  <section id="v-{{ v.id }}" class="variant kind-{{ v.kind }} st-{{ v.status }}"
+           data-show="$cmp ? ($left == '{{ v.id }}' || $right == '{{ v.id }}') : $tab == '{{ v.id }}'"
+           data-style:order="$cmp && $right == '{{ v.id }}' ? 2 : 1">
+    <header class="vhead">
+      <h1><span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span> {{ v.title }}</h1>
+      <div class="status">
+        {% for s in STATUSES %}
+        <button class="chip{% if v.status == s %} on{% endif %} s-{{ s }}" data-on:click="@post('/status/{{ v.id }}/{{ s }}')">{{ STATUS_LABEL[s] }}</button>
+        {% endfor %}
+      </div>
+    </header>
+    {% if v.error %}<p class="err">{{ v.error }}</p>{% endif %}
+    {% if v.based_on %}<p class="muted">На основі: <a href="#{{ v.based_on }}" data-on:click="$tab = '{{ v.based_on }}'">{{ v.based_on }}</a></p>{% endif %}
+    {% if v.summary %}<div class="summary">{{ v.summary }}</div>{% endif %}
+    {% if v.changes %}<div class="box changes"><h3>Зміни відносно основи</h3><ul>{% for x in v.changes %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+    <div class="figs">
+      {% for d in v.diagrams %}
+      {% set zid = v.id ~ '/' ~ d.file %}
+      <figure class="fig" data-class:zoomed="$zoom == '{{ zid }}'">
+        <figcaption>
+          <span class="ftitle">{{ d.title }}</span>
+          <span class="muted fmeta">{{ d.format }} · {{ d.file }}</span>
+          <span class="zbar" data-show="$zoom == '{{ zid }}'">
+            <button class="btn sm" data-class:on="!$zl" data-on:click="$zl = 0" title="Клавіша P">Вмістити (P)</button>
+            <button class="btn sm" data-class:on="$zl == 1" data-on:click="$zl = 1" title="Клавіша W">По ширині (W)</button>
+            <button class="btn sm" data-class:on="$zl == -1" data-on:click="$zl = -1" title="Клавіша H">По висоті (H)</button>
+            <button class="btn sm" data-class:on="$zl == 1.5" data-on:click="$zl = 1.5">×1.5</button>
+            <button class="btn sm" data-class:on="$zl == 2" data-on:click="$zl = 2" title="Клавіша 2">×2</button>
+            <button class="btn sm" data-class:on="$zl == 3" data-on:click="$zl = 3" title="Клавіша 3">×3</button>
+            <button class="btn sm" data-on:click="$zl = Math.max(0.5, ($zl > 0 ? $zl : 1) / 1.25)">−</button>
+            <button class="btn sm" data-on:click="$zl = Math.min(8, ($zl > 0 ? $zl : 1) * 1.25)">+</button>
+            <span class="muted" data-text="$zl > 0 ? Math.round($zl * 100) + '%' : $zl < 0 ? 'висота' : 'весь'"></span>
+          </span>
+          <button class="btn ghost sm" data-on:click="$zoom = $zoom == '{{ zid }}' ? '' : '{{ zid }}'"
+                  data-text="$zoom == '{{ zid }}' ? '✕ Закрити (Esc)' : '⤢ На весь екран'">⤢ На весь екран</button>
+        </figcaption>
+        {% if d.ok %}
+        <div class="pane" tabindex="0" data-class:scaled="$zoom == '{{ zid }}' && $zl > 0" data-class:tall="$zoom == '{{ zid }}' && $zl < 0"
+             data-on:pointerdown="$zoom == '{{ zid }}' && $zl && (el.focus(), $_drag = {x: evt.clientX, y: evt.clientY, l: el.scrollLeft, t: el.scrollTop}, evt.preventDefault())"
+             data-on:pointermove="$_drag && $zoom == '{{ zid }}' && (el.scrollLeft = $_drag.l - (evt.clientX - $_drag.x), el.scrollTop = $_drag.t - (evt.clientY - $_drag.y))"
+             data-on:pointerup__window="$_drag = null">
+        <img src="/svg/{{ d.key }}.svg" alt="{{ d.title }}" loading="lazy" draggable="false"
+             data-style:width="$zoom == '{{ zid }}' && $zl > 0 ? ($zl * 100) + '%' : ''"
+             data-on:click="$zoom != '{{ zid }}' && ($zoom = '{{ zid }}', setTimeout(() => el.parentElement.focus(), 50))">
+        </div>
+        {% else %}
+        <div class="err">Не вдалося намалювати: {{ d.error or 'малюється…' }}</div>
+        <pre class="src">{{ d.text }}</pre>
+        {% endif %}
+        <details class="srcbox"><summary>джерело</summary><pre class="src">{{ d.text }}</pre><p class="muted">{{ d.path }}</p></details>
+      </figure>
+      {% endfor %}
+      {% if not v.diagrams %}<p class="empty">Діаграм ще немає.</p>{% endif %}
+    </div>
+    <div class="cols">
+      {% if v.pros %}<div class="box pros"><h3>Переваги</h3><ul>{% for x in v.pros %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+      {% if v.cons %}<div class="box cons"><h3>Недоліки / ризики</h3><ul>{% for x in v.cons %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+      {% if v.questions %}<div class="box qs"><h3>Питання до обговорення</h3><ol>{% for x in v.questions %}<li>{{ x }}</li>{% endfor %}</ol></div>{% endif %}
+    </div>
+    {% if v.sources %}<details class="sources"><summary>Джерела ({{ v.sources|length }})</summary><ul>{% for s in v.sources %}<li><code>{{ s }}</code></li>{% endfor %}</ul></details>{% endif %}
+  </section>
+  {% endfor %}
+</main>

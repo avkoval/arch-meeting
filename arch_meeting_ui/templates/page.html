@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<link rel="stylesheet" href="/static/app.css?v={{ asset_rev }}">
+<script type="module" src="/static/datastar.js?v={{ asset_rev }}"></script>
+<script>
+  (() => { try { const t = localStorage.getItem('am-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {} })();
+</script>
+</head>
+<body data-signals="{tab: '{{ first }}', cmp: false, left: '{{ left }}', right: '{{ right }}', zoom: '', zl: 0, _drag: null, ask: '', flash: '', beat: 0, _side: true, _onlytab: false, _src: false}"
+      data-init="(h => h && ($tab = h))(decodeURIComponent(location.hash.slice(1)))"
+      data-effect="history.replaceState(null, '', '#' + $tab)"
+      data-on:hashchange__window="(h => h && h != $tab && ($tab = h))(decodeURIComponent(location.hash.slice(1)))"
+      data-on:keydown__window="evt.key == 'Escape' ? ($zoom = '') : ($zoom && evt.target.tagName != 'TEXTAREA' && evt.target.tagName != 'INPUT' && (p => {
+        const k = evt.key, step = 160, page = p ? p.clientHeight * 0.85 : 0;
+        const move = {ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, -step], ArrowDown: [0, step],
+                      PageUp: [0, -page], PageDown: [0, page], Home: [-1e6, -1e6], End: [1e6, 1e6]}[k];
+        if (move && p) { evt.preventDefault(); p.scrollBy({left: move[0], top: move[1]}); return; }
+        if (k == '+' || k == '=') $zl = Math.min(8, ($zl > 0 ? $zl : 1) * 1.25);
+        else if (k == '-') $zl = Math.max(0.5, ($zl > 0 ? $zl : 1) / 1.25);
+        else if ('PpЗз0'.includes(k)) $zl = 0;
+        else if ('HhРр'.includes(k)) $zl = -1;
+        else if ('WwЦц'.includes(k)) $zl = 1;
+        else if (k == '2' || k == '3') $zl = +k;
+      })(document.querySelector('.fig.zoomed .pane')))"
+      data-class:noside="!$_side" data-class:zooming="!!$zoom">
+<header class="top">
+  <div class="brand">
+    <strong>{{ title }}</strong>{% if subtitle %}<span class="muted"> · {{ subtitle }}</span>{% endif %}
+  </div>
+  <div class="tools">
+    <span class="flash" data-show="$flash" data-text="$flash" data-on:click="$flash = ''"></span>
+    <button class="btn ghost" data-on:click="$cmp = !$cmp; $cmp && $tab != $left && ($right = $tab)" data-class:on="$cmp" title="Порівняти два варіанти">⇆ Порівняння</button>
+    <button class="btn ghost" data-on:click="$_side = !$_side" title="Панель агента">☰ Агент</button>
+    <button class="btn ghost" title="Тема"
+            data-on:click="(t => (document.documentElement.dataset.theme = t, localStorage.setItem('am-theme', t)))(document.documentElement.dataset.theme == 'dark' ? 'light' : 'dark')">◐</button>
+  </div>
+</header>
+{% include "tabs.html" %}
+<div class="layout">
+  {% include "panels.html" %}
+  {% include "side.html" %}
+</div>
+<div hidden data-init="@get('/updates', {openWhenHidden: true})"></div>
+</body>
+</html>

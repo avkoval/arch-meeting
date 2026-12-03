@@ -1,0 +1,27 @@
+[project]
+name = "arch-meeting"
+version = "0.1.0"
+description = "Live architecture-discussion board: variants as tabs, diagrams rendered locally, an AI agent following the meeting"
+requires-python = ">=3.10"
+dependencies = [
+    "PyYAML>=6.0",
+    "Jinja2>=3.1",
+    "datastar-py>=1.0,<2",
+    "python-multipart>=0.0.20",
+    "starlette>=0.47",
+    "uvicorn[standard]>=0.35",
+    "watchfiles>=1.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+arch-meeting = "arch_meeting:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["arch_meeting.py", "diagrams.py", "screens.py", "arch_meeting_ui", "AGENTS.md"]

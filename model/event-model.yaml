@@ -1,0 +1,593 @@
+# arch-meeting: a live board for an architecture discussion with the customer. The workspace folder is the record;
+# the events describe what the server observes in it and what people do on the page.
+model: arch-meeting
+glossary:
+  workspace: the folder of one meeting; holds the variant folders, requests.jsonl, advice.yaml and log.jsonl
+  variant: one architecture option, a folder with variant.yaml (title, kind, summary, pros, cons, questions, sources,
+    status) and its diagram files
+  variant kind: as-is (what runs today), to-be (what the customer's ТЗ asks for), proposal (ours), alternative
+  baseline: an as-is or to-be variant; locked, the agent never edits it and proposes changes as a new variant instead
+  variant status: draft, discussed, preferred or rejected; set by the host only; at most one variant is preferred
+  diagram file: a PlantUML (.puml), D2 (.d2), draw.io (.drawio), Graphviz (.dot) or Mermaid (.mmd) file in a variant
+    folder, rendered to SVG by its local tool on the server, never in the browser
+  request: a question or change request typed into the "ask the agent" box, with the open tab as context; one line of
+    requests.jsonl
+  advice: an item the agent writes to advice.yaml for the meeting; kind suggestion, risk, question, argument or answer,
+    optionally about one variant
+  activity log: log.jsonl; one line per thing that happened (variant added, run started, run failed, status changed)
+  transcript line: one line of the meeting transcript from voice-to-clip; speaker Me (microphone) or Them (system audio)
+  agent run: one headless Claude Code call (claude -p, resuming the meeting's session) in the workspace for one batch
+    of new transcript lines and requests
+  agent inbox: transcript lines and requests that no agent run has seen yet
+  meeting summary: the exported file with every variant, its status, the advice and the open questions
+chapters:
+  - {id: board, title: Board}
+  - {id: agent, title: Agent}
+  - {id: listening, title: Listening}
+  - {id: decisions, title: Decisions}
+
+screens:
+  board:
+    mockup: |
+      @startsalt
+      {+
+        <b>Architecture meeting: open data portal
+        {/ <b>As-is | To-be (ТЗ) | Proposal A | Proposal B (agent) | Compare }
+        {
+          {+
+            <b>Proposal A</b> | proposal | discussed
+            Summary: CKAN core with a Datastar front end
+            {# Diagram | Format | .
+               containers | D2 | [Zoom]
+               deployment | PlantUML | [Zoom] }
+            Pros: reuses CKAN harvesting | Cons: two front-end stacks
+            Questions: who hosts the search index?
+          } | {+
+            <b>Ask the agent
+            "Compare A with the ТЗ on search  "
+            [Send]
+            <b>Advice
+            {# Kind | Variant | Text
+               risk | Proposal A | Two front-end stacks to support
+               answer | To-be | ТЗ 4.2 asks for full-text search }
+            <b>Listening
+            Following since 14:02 | [Stop listening]
+            <b>Activity
+            14:05 run 3 finished: proposal-b added
+          }
+        }
+        ^draft^ [Mark] | [Export summary]
+      }
+      @endsalt
+
+slices:
+  # ── Board ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  - id: load-workspace
+    chapter: board
+    type: translation
+    command: workspace/scan
+    events: [workspace/variant-loaded, workspace/variant-invalid]
+    gwt:
+      - name: each variant folder is read with its diagram files
+        given: []
+        when: {type: workspace/scan, workspace: meetings/od-2026-12-04,
+               folders: [as-is, to-be-tz, proposal-a]}
+        then:
+          - {type: workspace/variant-loaded, variant: as-is, kind: as-is, locked: true, diagrams: [containers.puml]}
+          - {type: workspace/variant-loaded, variant: to-be-tz, kind: to-be, locked: true,
+             diagrams: [containers.d2, flows.drawio]}
+          - {type: workspace/variant-loaded, variant: proposal-a, kind: proposal, locked: false, status: draft,
+             diagrams: [containers.d2, deployment.puml]}
+      - name: a variant.yaml that does not load is shown as invalid, the other variants still load
+        given: []
+        when: {type: workspace/scan, folders: [as-is, broken]}
+        then:
+          - {type: workspace/variant-loaded, variant: as-is}
+          - {type: workspace/variant-invalid, variant: broken, reason: 'variant.yaml line 4: mapping values are not allowed here'}
+      - name: an unknown kind is invalid
+        given: []
+        when: {type: workspace/scan, folders: [odd], kinds: {odd: future}}
+        then: [{type: workspace/variant-invalid, variant: odd,
+                reason: 'kind must be as-is, to-be, proposal or alternative'}]
+      - name: a folder without variant.yaml is not a variant
+        given: []
+        when: {type: workspace/scan, folders: [notes]}
+        then: []
+      - name: a symlink that leads outside the workspace is refused
+        given: []
+        when: {type: workspace/scan, folders: [proposal-a], resolved: /etc/passwd}
+        then_error: outside workspace
+
+  - id: render-diagram
+    chapter: board
+    type: automation
+    read_model: variant-diagrams
+    command: diagram/render
+    events: [diagram/rendered, diagram/render-failed]
+    gwt:
+      - name: a diagram file is rendered to cleaned SVG by its local tool
+        given: [{type: workspace/variant-loaded, variant: proposal-a, diagrams: [containers.d2]}]
+        when: {type: diagram/render, variant: proposal-a, file: containers.d2}
+        then: [{type: diagram/rendered, variant: proposal-a, file: containers.d2, tool: d2, scripts: 0,
+                cache: .arch-meeting/cache/3f9c….svg}]
+      - name: an unchanged file is served from the cache
+        given: [{type: diagram/rendered, variant: proposal-a, file: containers.d2, hash: h-1}]
+        when: {type: diagram/render, variant: proposal-a, file: containers.d2, hash: h-1}
+        then: []
+      - name: a syntax error keeps the source and the tool's message on the tab
+        given: [{type: workspace/variant-loaded, variant: proposal-a, diagrams: [deployment.puml]}]
+        when: {type: diagram/render, variant: proposal-a, file: deployment.puml, exit_code: 200}
+        then: [{type: diagram/render-failed, file: deployment.puml, reason: 'Syntax Error? (line 12)', source_shown: true}]
+      - name: a missing tool says what to install
+        given: [{type: workspace/variant-loaded, variant: to-be-tz, diagrams: [flows.drawio]}]
+        when: {type: diagram/render, variant: to-be-tz, file: flows.drawio, drawio: missing}
+        then: [{type: diagram/render-failed, file: flows.drawio, reason: 'draw.io not found (Arch: AUR drawio-desktop)'}]
+      - name: a render that hangs is stopped
+        given: [{type: workspace/variant-loaded, variant: as-is, diagrams: [containers.puml]}]
+        when: {type: diagram/render, variant: as-is, file: containers.puml, seconds: 30}
+        then: [{type: diagram/render-failed, file: containers.puml, reason: stopped after 10 s}]
+
+  - id: show-variant-tabs
+    chapter: board
+    type: state-view
+    screen: board
+    read_model: variant-tabs
+    events: [workspace/variant-loaded, workspace/variant-invalid, diagram/rendered, diagram/render-failed,
+             variant/status-changed]
+    gt:
+      - name: one tab per variant, baselines first, with kind, status and lock
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a, kind: proposal, status: discussed}
+          - {type: workspace/variant-loaded, variant: as-is, kind: as-is, locked: true}
+          - {type: workspace/variant-loaded, variant: to-be-tz, kind: to-be, locked: true}
+        then:
+          tabs:
+            - {variant: as-is, label: As-is, locked: true}
+            - {variant: to-be-tz, label: To-be (ТЗ), locked: true}
+            - {variant: proposal-a, label: Proposal A, status: discussed}
+      - name: a tab shows the summary, pros, cons, questions, sources and every diagram
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a, summary: CKAN core with a Datastar front end,
+             pros: [reuses CKAN harvesting], cons: [two front-end stacks], questions: ['Who hosts the search index?'],
+             sources: ['ТЗ 4.2']}
+          - {type: diagram/rendered, variant: proposal-a, file: containers.d2}
+        params: {tab: proposal-a}
+        then: {summary: CKAN core with a Datastar front end, pros: 1, cons: 1, questions: 1, sources: ['ТЗ 4.2'],
+               diagrams: [containers.d2]}
+      - name: an invalid variant gets a tab that shows why
+        given: [{type: workspace/variant-invalid, variant: broken, reason: 'variant.yaml line 4: …'}]
+        then: {tabs: [{variant: broken, label: broken, error: 'variant.yaml line 4: …'}]}
+      - name: the open tab is kept in the URL, so a reload stays on it
+        given: [{type: workspace/variant-loaded, variant: proposal-a}]
+        params: {url: '/#proposal-a'}
+        then: {open_tab: proposal-a}
+
+  - id: compare-variants
+    chapter: board
+    type: state-view
+    screen: compare
+    read_model: variant-comparison
+    events: [workspace/variant-loaded, diagram/rendered]
+    gt:
+      - name: two variants side by side, diagrams of the same name on one row
+        given:
+          - {type: workspace/variant-loaded, variant: to-be-tz, diagrams: [containers.d2, flows.drawio]}
+          - {type: workspace/variant-loaded, variant: proposal-a, diagrams: [containers.d2, deployment.puml]}
+        params: {left: to-be-tz, right: proposal-a}
+        then:
+          rows:
+            - {diagram: containers, left: containers.d2, right: containers.d2}
+            - {diagram: deployment, left: null, right: deployment.puml}
+            - {diagram: flows, left: flows.drawio, right: null}
+          text: [summary, pros, cons, questions]
+      - name: a proposal made from a base opens compared with that base
+        given: [{type: variant/proposed, variant: proposal-b, base: to-be-tz}]
+        params: {compare: proposal-b}
+        then: {left: to-be-tz, right: proposal-b}
+      - name: one variant cannot be compared with itself
+        given: [{type: workspace/variant-loaded, variant: proposal-a}]
+        params: {left: proposal-a, right: proposal-a}
+        then: {message: pick two different variants}
+
+  - id: zoom-diagram
+    chapter: board
+    type: state-view
+    screen: diagram-zoom
+    read_model: diagram-zoom
+    events: [diagram/rendered]
+    gt:
+      - name: a diagram opens full screen with zoom and pan
+        given: [{type: diagram/rendered, variant: proposal-a, file: containers.d2}]
+        params: {zoom: proposal-a/containers.d2}
+        then: {svg: containers.d2, controls: [zoom in, zoom out, fit, close], escape_closes: true}
+      - name: a re-render while zoomed keeps the zoom level
+        given:
+          - {type: diagram/rendered, variant: proposal-a, file: containers.d2, hash: h-1}
+          - {type: diagram/rendered, variant: proposal-a, file: containers.d2, hash: h-2}
+        params: {zoom: proposal-a/containers.d2, level: 2.0}
+        then: {svg_hash: h-2, level: 2.0}
+
+  - id: push-workspace-changes
+    chapter: board
+    type: automation
+    read_model: workspace-files
+    command: workspace/refresh
+    events: [workspace/variant-loaded, workspace/variant-removed, diagram/rendered]
+    gwt:
+      - name: a changed diagram file is re-rendered and patched into every open page
+        given: [{type: diagram/rendered, variant: proposal-a, file: containers.d2, hash: h-1}]
+        when: {type: workspace/refresh, changed: [proposal-a/containers.d2], open_pages: 3}
+        then: [{type: diagram/rendered, variant: proposal-a, file: containers.d2, hash: h-2, pushed_to: 3}]
+      - name: a new variant folder appears as a new tab on every page
+        given: [{type: workspace/variant-loaded, variant: to-be-tz}]
+        when: {type: workspace/refresh, added: [proposal-b]}
+        then: [{type: workspace/variant-loaded, variant: proposal-b, pushed_to: all pages}]
+      - name: a deleted variant folder removes its tab
+        given: [{type: workspace/variant-loaded, variant: alt-kafka}]
+        when: {type: workspace/refresh, removed: [alt-kafka]}
+        then: [{type: workspace/variant-removed, variant: alt-kafka}]
+      - name: a burst of writes is pushed once, after the files settle
+        given: [{type: workspace/variant-loaded, variant: proposal-b}]
+        when: {type: workspace/refresh, changed: [proposal-b/variant.yaml, proposal-b/containers.d2], within_ms: 300}
+        then: [{type: workspace/variant-loaded, variant: proposal-b, pushes: 1}]
+      - name: a half-written variant.yaml keeps the previous version on screen
+        given: [{type: workspace/variant-loaded, variant: proposal-b, revision: v-1}]
+        when: {type: workspace/refresh, changed: [proposal-b/variant.yaml], loads: false}
+        then: []
+
+  # ── Agent ──────────────────────────────────────────────────────────────────────────────────────────────────────
+  - id: ask-agent
+    chapter: agent
+    type: state-change
+    screen: board
+    command: request/ask
+    events: [request/added]
+    gwt:
+      - name: a typed question is stored with the open tab as context
+        given: [{type: workspace/variant-loaded, variant: proposal-a}]
+        when: {type: request/ask, text: 'How does A meet ТЗ 4.2 on full-text search?', tab: proposal-a}
+        then: [{type: request/added, request: r-7, text: 'How does A meet ТЗ 4.2 on full-text search?',
+                context: {tab: proposal-a}, file: requests.jsonl, at: '14:06'}]
+      - name: in compare mode both variants are the context
+        given: []
+        when: {type: request/ask, text: 'Which one is cheaper to run?', compare: [to-be-tz, proposal-a]}
+        then: [{type: request/added, request: r-8, context: {compare: [to-be-tz, proposal-a]}}]
+      - name: an empty request is refused
+        given: []
+        when: {type: request/ask, text: '   '}
+        then_error: invalid
+      - name: a request from another computer is refused
+        given: []
+        when: {type: request/ask, text: Hello, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: run-agent-batch
+    chapter: agent
+    type: automation
+    read_model: agent-inbox
+    command: agent/run
+    events: [agent/run-started, agent/run-finished, agent/run-failed]
+    gwt:
+      - name: new transcript lines and requests go to one resumed headless run
+        given:
+          - {type: transcript/lines-received, lines: [t-41, t-42]}
+          - {type: request/added, request: r-7}
+        when: {type: agent/run, items: [t-41, t-42, r-7]}
+        then:
+          - {type: agent/run-started, run: 3, items: [t-41, t-42, r-7],
+             command: 'claude -p --resume <meeting session>', cwd: workspace}
+          - {type: agent/run-finished, run: 3, seconds: 38}
+      - name: the first run starts the meeting session and keeps its id
+        given: [{type: request/added, request: r-1}]
+        when: {type: agent/run, items: [r-1], session: null}
+        then: [{type: agent/run-started, run: 1, session: new, session_saved: .arch-meeting/session}]
+      - name: items that arrive during a run wait for the next run
+        given:
+          - {type: agent/run-started, run: 3, items: [r-7]}
+          - {type: request/added, request: r-8}
+        when: {type: agent/run, items: [r-8]}
+        then: [{type: agent/run-started, run: 4, items: [r-8], after: run 3}]
+      - name: transcript lines alone wait for a batch, a request starts a run at once
+        given: [{type: transcript/lines-received, lines: [t-43]}]
+        when: {type: agent/run, items: [t-43], seconds_since_last_run: 10}
+        then: []
+      - name: a run that takes too long is stopped and its items go back to the inbox
+        given: [{type: agent/run-started, run: 5, items: [r-9]}]
+        when: {type: agent/run, items: [r-9], seconds: 400}
+        then: [{type: agent/run-failed, run: 5, reason: the run took longer than 300 s, back_in_inbox: [r-9]}]
+      - name: without Claude Code the run says what is missing
+        given: [{type: request/added, request: r-1}]
+        when: {type: agent/run, items: [r-1], claude: missing}
+        then: [{type: agent/run-failed, reason: Claude Code (claude) not found}]
+
+  - id: propose-variant
+    chapter: agent
+    type: state-change
+    screen: workspace-folder
+    command: variant/propose
+    events: [variant/proposed]
+    gwt:
+      - name: the agent proposes a change as a new variant copied from its base
+        given:
+          - {type: workspace/variant-loaded, variant: to-be-tz, kind: to-be, locked: true}
+          - {type: agent/run-started, run: 3, items: [t-42]}
+        when: {type: variant/propose, base: to-be-tz, variant: proposal-b, title: To-be with a queue for harvesting,
+               changes: [containers.d2], based_on: [t-42]}
+        then: [{type: variant/proposed, variant: proposal-b, base: to-be-tz, kind: proposal, status: draft,
+                by: agent run 3, based_on: [t-42]}]
+      - name: an agent edit of a baseline is undone and reported
+        given: [{type: workspace/variant-loaded, variant: as-is, locked: true, revision: b-1}]
+        when: {type: variant/propose, edited: [as-is/containers.puml], by: agent run 4}
+        then_error: 'locked: as-is is a baseline; the change was undone, propose a new variant'
+      - name: a new folder with the name of an existing variant is refused
+        given: [{type: workspace/variant-loaded, variant: proposal-a}]
+        when: {type: variant/propose, base: to-be-tz, variant: proposal-a}
+        then_error: conflict
+      - name: a base that is not a variant is refused
+        given: []
+        when: {type: variant/propose, base: no-such, variant: proposal-c}
+        then_error: not-found
+
+  - id: edit-proposal-variant
+    chapter: agent
+    type: state-change
+    screen: workspace-folder
+    command: variant/edit
+    events: [variant/edited]
+    gwt:
+      - name: asked to, the agent edits a proposal variant in place
+        given:
+          - {type: variant/proposed, variant: proposal-b, base: to-be-tz}
+          - {type: request/added, request: r-9, text: 'In B, put the queue behind the API gateway', context: {tab: proposal-b}}
+        when: {type: variant/edit, variant: proposal-b, files: [containers.d2], based_on: [r-9]}
+        then: [{type: variant/edited, variant: proposal-b, files: [containers.d2], by: agent run 6, based_on: [r-9]}]
+      - name: a rejected variant is not edited
+        given: [{type: variant/status-changed, variant: proposal-b, status: rejected}]
+        when: {type: variant/edit, variant: proposal-b}
+        then_error: 'rejected: propose a new variant instead'
+
+  - id: give-advice
+    chapter: agent
+    type: state-change
+    screen: workspace-folder
+    command: advice/give
+    events: [advice/given]
+    gwt:
+      - name: the agent answers a request into advice.yaml
+        given: [{type: request/added, request: r-7, text: 'How does A meet ТЗ 4.2 on full-text search?'}]
+        when: {type: advice/give, kind: answer, variant: proposal-a, answers: r-7,
+               text: 'A keeps CKAN''s Solr index; ТЗ 4.2 is met without extra work.'}
+        then: [{type: advice/given, advice: a-12, kind: answer, variant: proposal-a, answers: r-7}]
+      - name: a risk heard in the transcript is raised without a request
+        given: [{type: transcript/lines-received, lines: [{id: t-44, speaker: Them, text: 'We have no Kubernetes team.'}]}]
+        when: {type: advice/give, kind: risk, variant: proposal-a, based_on: [t-44],
+               text: Proposal A deploys to Kubernetes; the customer has no team to run it.}
+        then: [{type: advice/given, advice: a-13, kind: risk, variant: proposal-a}]
+      - name: an unknown kind is refused
+        given: []
+        when: {type: advice/give, kind: opinion, text: x}
+        then_error: 'invalid: kind must be suggestion, risk, question, argument or answer'
+      - name: advice about a variant that does not exist is refused
+        given: []
+        when: {type: advice/give, kind: risk, variant: no-such, text: x}
+        then_error: not-found
+
+  - id: show-advice
+    chapter: agent
+    type: state-view
+    screen: board
+    read_model: meeting-advice
+    events: [advice/given, request/added]
+    gt:
+      - name: the sidebar lists advice newest first, with kind and variant
+        given:
+          - {type: advice/given, advice: a-12, kind: answer, variant: proposal-a}
+          - {type: advice/given, advice: a-13, kind: risk, variant: proposal-a}
+        then: {advice: [{advice: a-13, kind: risk, variant: proposal-a}, {advice: a-12, kind: answer}]}
+      - name: an answer is shown under the request it answers
+        given:
+          - {type: request/added, request: r-7, text: 'How does A meet ТЗ 4.2?'}
+          - {type: advice/given, advice: a-12, kind: answer, answers: r-7}
+        then: {requests: [{request: r-7, answer: a-12}]}
+      - name: a request without an answer shows it is waiting
+        given: [{type: request/added, request: r-8}]
+        then: {requests: [{request: r-8, status: waiting for agent}]}
+      - name: the open tab's advice can be shown alone
+        given:
+          - {type: advice/given, advice: a-12, variant: proposal-a}
+          - {type: advice/given, advice: a-14, variant: to-be-tz}
+        params: {tab: proposal-a, filter: this variant}
+        then: {advice: [a-12]}
+
+  - id: show-activity-log
+    chapter: agent
+    type: state-view
+    screen: board
+    read_model: activity-log
+    events: [agent/run-started, agent/run-finished, agent/run-failed, variant/proposed, variant/edited,
+             advice/given, variant/status-changed, listening/started, listening/stopped]
+    gt:
+      - name: the log shows what happened, newest first, from log.jsonl
+        given:
+          - {type: agent/run-started, run: 3, at: '14:05'}
+          - {type: variant/proposed, variant: proposal-b, at: '14:06'}
+          - {type: agent/run-finished, run: 3, at: '14:06'}
+        then: {log: ['14:06 run 3 finished', '14:06 proposal-b added (from to-be-tz)', '14:05 run 3 started']}
+      - name: the agent's state is shown above the log
+        given: [{type: agent/run-started, run: 4, items: [r-8], at: '14:10'}]
+        then: {agent: 'working on 1 request (since 14:10)'}
+      - name: a failed run stays visible until the next good run
+        given: [{type: agent/run-failed, run: 5, reason: the run took longer than 300 s}]
+        then: {agent: 'idle; last run failed: the run took longer than 300 s'}
+
+  # ── Listening ──────────────────────────────────────────────────────────────────────────────────────────────────
+  - id: start-listening
+    chapter: listening
+    type: state-change
+    screen: board
+    command: listening/start
+    events: [listening/started]
+    gwt:
+      - name: the host starts following the transcript from the current line
+        given: []
+        when: {type: listening/start, recording: {mode: meeting, lines: 120}}
+        then: [{type: listening/started, since: 120, at: '14:02'}]
+      - name: listening again continues after the last line already read
+        given: [{type: listening/stopped, last_line: 180}]
+        when: {type: listening/start}
+        then: [{type: listening/started, since: 181}]
+      - name: without voice-to-clip the start says what is missing
+        given: []
+        when: {type: listening/start, voice_to_clip: missing}
+        then_error: voice-to-clip not found
+      - name: with no meeting being recorded the start says so
+        given: []
+        when: {type: listening/start, recording: null}
+        then_error: 'no meeting recording; start one with voice-to-clip meeting'
+      - name: listening twice is refused
+        given: [{type: listening/started, since: 120}]
+        when: {type: listening/start}
+        then_error: conflict
+      - name: listening is started only from this computer
+        given: []
+        when: {type: listening/start, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: stop-listening
+    chapter: listening
+    type: state-change
+    screen: board
+    command: listening/stop
+    events: [listening/stopped]
+    gwt:
+      - name: the host stops following; lines already received still go to the agent
+        given:
+          - {type: listening/started, since: 120}
+          - {type: transcript/lines-received, lines: [t-41, t-42], last_line: 180}
+        when: {type: listening/stop}
+        then: [{type: listening/stopped, last_line: 180, inbox_kept: [t-41, t-42]}]
+      - name: stopping when not listening is refused
+        given: []
+        when: {type: listening/stop}
+        then_error: not-found
+
+  - id: follow-transcript
+    chapter: listening
+    type: translation
+    command: transcript/tail
+    events: [transcript/lines-received]
+    gwt:
+      - name: new transcript lines arrive with their speakers
+        given: [{type: listening/started, since: 120}]
+        when: {type: transcript/tail, cli: 'voice-to-clip meeting tail --since 120 --wait 20 --json',
+               output: [{n: 121, source: mic, text: 'We could keep CKAN for harvesting.'},
+                        {n: 122, source: system, text: 'And who maintains it?'}]}
+        then: [{type: transcript/lines-received, last_line: 122,
+                lines: [{id: t-121, speaker: Me, text: 'We could keep CKAN for harvesting.'},
+                        {id: t-122, speaker: Them, text: 'And who maintains it?'}]}]
+      - name: a wait without speech gives nothing and the tail is called again
+        given: [{type: listening/started, since: 122}]
+        when: {type: transcript/tail, cli: 'voice-to-clip meeting tail --since 122 --wait 20 --json', output: []}
+        then: []
+      - name: a failing tail is retried and logged, listening continues
+        given: [{type: listening/started, since: 122}]
+        when: {type: transcript/tail, exit_code: 1, stderr: no session}
+        then_error: 'voice-to-clip tail failed: no session; retrying in 5 s'
+
+  - id: show-listening-status
+    chapter: listening
+    type: state-view
+    screen: board
+    read_model: listening-status
+    events: [listening/started, listening/stopped, transcript/lines-received]
+    gt:
+      - name: while listening the sidebar shows since when and the last line heard
+        given:
+          - {type: listening/started, since: 120, at: '14:02'}
+          - {type: transcript/lines-received, lines: [{id: t-122, speaker: Them, text: 'And who maintains it?'}]}
+        then: {listening: 'following since 14:02', last: 'Them: And who maintains it?', buttons: [Stop listening]}
+      - name: when not listening it offers to start
+        given: []
+        then: {listening: not listening, buttons: [Start listening]}
+
+  # ── Decisions ──────────────────────────────────────────────────────────────────────────────────────────────────
+  - id: mark-variant-status
+    chapter: decisions
+    type: state-change
+    screen: board
+    command: variant/set-status
+    events: [variant/status-changed]
+    gwt:
+      - name: the host marks a variant as discussed
+        given: [{type: workspace/variant-loaded, variant: proposal-a, status: draft}]
+        when: {type: variant/set-status, variant: proposal-a, status: discussed}
+        then: [{type: variant/status-changed, variant: proposal-a, status: discussed, written_to: proposal-a/variant.yaml}]
+      - name: marking one variant preferred moves the previous preferred one back to discussed
+        given:
+          - {type: variant/status-changed, variant: proposal-a, status: preferred}
+          - {type: workspace/variant-loaded, variant: proposal-b, status: discussed}
+        when: {type: variant/set-status, variant: proposal-b, status: preferred}
+        then:
+          - {type: variant/status-changed, variant: proposal-a, status: discussed}
+          - {type: variant/status-changed, variant: proposal-b, status: preferred}
+      - name: a baseline can be marked too; the lock binds the agent, not the host
+        given: [{type: workspace/variant-loaded, variant: to-be-tz, locked: true}]
+        when: {type: variant/set-status, variant: to-be-tz, status: rejected}
+        then: [{type: variant/status-changed, variant: to-be-tz, status: rejected}]
+      - name: an unknown status is refused
+        given: [{type: workspace/variant-loaded, variant: proposal-a}]
+        when: {type: variant/set-status, variant: proposal-a, status: maybe}
+        then_error: 'invalid: status must be draft, discussed, preferred or rejected'
+      - name: the agent cannot set a status
+        given: [{type: workspace/variant-loaded, variant: proposal-b}]
+        when: {type: variant/set-status, variant: proposal-b, status: preferred, by: agent run 6}
+        then_error: forbidden
+      - name: a status change from another computer is refused
+        given: [{type: workspace/variant-loaded, variant: proposal-a}]
+        when: {type: variant/set-status, variant: proposal-a, status: preferred, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: show-decision-board
+    chapter: decisions
+    type: state-view
+    screen: board
+    read_model: variant-decisions
+    events: [workspace/variant-loaded, variant/proposed, variant/status-changed]
+    gt:
+      - name: tabs and the compare picker show each variant's status, the preferred one marked
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a, status: discussed}
+          - {type: variant/proposed, variant: proposal-b, base: to-be-tz}
+          - {type: variant/status-changed, variant: proposal-b, status: preferred}
+        then: {statuses: {proposal-a: discussed, proposal-b: preferred}, preferred: proposal-b}
+      - name: no preferred variant yet is said plainly
+        given: [{type: workspace/variant-loaded, variant: proposal-a, status: discussed}]
+        then: {preferred: none yet}
+
+  - id: export-meeting-summary
+    chapter: decisions
+    type: state-change
+    screen: board
+    command: meeting/export-summary
+    events: [meeting/summary-exported]
+    gwt:
+      - name: the summary lists every variant with its status, the advice and the open questions
+        given:
+          - {type: workspace/variant-loaded, variant: to-be-tz, status: discussed}
+          - {type: variant/status-changed, variant: proposal-b, status: preferred}
+          - {type: variant/status-changed, variant: proposal-a, status: rejected}
+          - {type: advice/given, advice: a-13, kind: risk, variant: proposal-a}
+          - {type: request/added, request: r-8}
+        when: {type: meeting/export-summary, at: '2026-12-04 15:30'}
+        then:
+          - {type: meeting/summary-exported, file: summary-2026-12-04.org, preferred: proposal-b,
+             sections: [Preferred variant, Variants by status, Risks and arguments, Open questions, Unanswered requests],
+             diagrams: linked SVG files}
+      - name: exporting again writes a new file and keeps the previous one
+        given: [{type: meeting/summary-exported, file: summary-2026-12-04.org}]
+        when: {type: meeting/export-summary, at: '2026-12-04 16:10'}
+        then: [{type: meeting/summary-exported, file: summary-2026-12-04-1610.org}]
+      - name: a summary without a preferred variant says so at the top
+        given: [{type: workspace/variant-loaded, variant: proposal-a, status: discussed}]
+        when: {type: meeting/export-summary}
+        then: [{type: meeting/summary-exported, preferred: null, first_line: No variant is preferred yet.}]

@@ -1,0 +1,21 @@
+<nav id="tabs" class="tabs">
+  <div class="tabrow" data-show="!$cmp">
+    {% for v in variants %}
+    <button class="tab kind-{{ v.kind }} st-{{ v.status }}" data-on:click="$tab = '{{ v.id }}'" data-class:active="$tab == '{{ v.id }}'">
+      <span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span>
+      {{ v.title }}
+      {% if v.status != 'draft' %}<span class="st">{{ STATUS_LABEL.get(v.status, v.status) }}</span>{% endif %}
+      {% if fresh(v.updated) %}<span class="new" title="змінено щойно">●</span>{% endif %}
+    </button>
+    {% endfor %}
+  </div>
+  <div class="tabrow cmprow" data-show="$cmp">
+    <label>Ліворуч
+      <select data-bind:left>{% for v in variants %}<option value="{{ v.id }}">{{ KIND_LABEL.get(v.kind, v.kind) }} · {{ v.title }}</option>{% endfor %}</select>
+    </label>
+    <button class="btn ghost" data-on:click="[$left, $right] = [$right, $left]">⇄</button>
+    <label>Праворуч
+      <select data-bind:right>{% for v in variants %}<option value="{{ v.id }}">{{ KIND_LABEL.get(v.kind, v.kind) }} · {{ v.title }}</option>{% endfor %}</select>
+    </label>
+  </div>
+</nav>
