@@ -1,0 +1,35 @@
+{% macro figure(d, zid, src, source=True) %}
+      <figure class="fig" data-class:zoomed="$zoom == '{{ zid }}'">
+        <figcaption>
+          <span class="ftitle">{{ d.title }}</span>
+          <span class="muted fmeta">{% if source %}{{ d.format }} · {{ d.file }}{% endif %}</span>
+          <span class="zbar" data-show="$zoom == '{{ zid }}'">
+            <button class="btn sm" data-class:on="!$zl" data-on:click="$zl = 0" title="Клавіша P">Вмістити (P)</button>
+            <button class="btn sm" data-class:on="$zl == 1" data-on:click="$zl = 1" title="Клавіша W">По ширині (W)</button>
+            <button class="btn sm" data-class:on="$zl == -1" data-on:click="$zl = -1" title="Клавіша H">По висоті (H)</button>
+            <button class="btn sm" data-class:on="$zl == 1.5" data-on:click="$zl = 1.5">×1.5</button>
+            <button class="btn sm" data-class:on="$zl == 2" data-on:click="$zl = 2" title="Клавіша 2">×2</button>
+            <button class="btn sm" data-class:on="$zl == 3" data-on:click="$zl = 3" title="Клавіша 3">×3</button>
+            <button class="btn sm" data-on:click="$zl = Math.max(0.5, ($zl > 0 ? $zl : 1) / 1.25)">−</button>
+            <button class="btn sm" data-on:click="$zl = Math.min(8, ($zl > 0 ? $zl : 1) * 1.25)">+</button>
+            <span class="muted" data-text="$zl > 0 ? Math.round($zl * 100) + '%' : $zl < 0 ? 'висота' : 'весь'"></span>
+          </span>
+          <button class="btn ghost sm" data-on:click="$zoom = $zoom == '{{ zid }}' ? '' : '{{ zid }}'"
+                  data-text="$zoom == '{{ zid }}' ? '✕ Закрити (Esc)' : '⤢ На весь екран'">⤢ На весь екран</button>
+        </figcaption>
+        {% if d.ok %}
+        <div class="pane" tabindex="0" data-class:scaled="$zoom == '{{ zid }}' && $zl > 0" data-class:tall="$zoom == '{{ zid }}' && $zl < 0"
+             data-on:pointerdown="$zoom == '{{ zid }}' && $zl && (el.focus(), $_drag = {x: evt.clientX, y: evt.clientY, l: el.scrollLeft, t: el.scrollTop}, evt.preventDefault())"
+             data-on:pointermove="$_drag && $zoom == '{{ zid }}' && (el.scrollLeft = $_drag.l - (evt.clientX - $_drag.x), el.scrollTop = $_drag.t - (evt.clientY - $_drag.y))"
+             data-on:pointerup__window="$_drag = null">
+        <img src="{{ src }}" alt="{{ d.title }}" loading="lazy" draggable="false"
+             data-style:width="$zoom == '{{ zid }}' && $zl > 0 ? ($zl * 100) + '%' : ''"
+             data-on:click="$zoom != '{{ zid }}' && ($zoom = '{{ zid }}', setTimeout(() => el.parentElement.focus(), 50))">
+        </div>
+        {% else %}
+        <div class="err">Не вдалося намалювати: {{ d.error or 'малюється…' }}</div>
+        <pre class="src">{{ d.text }}</pre>
+        {% endif %}
+        {% if source %}<details class="srcbox"><summary>джерело</summary><pre class="src">{{ d.text }}</pre><p class="muted">{{ d.path }}</p></details>{% endif %}
+      </figure>
+{% endmacro %}

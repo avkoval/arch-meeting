@@ -1,7 +1,11 @@
 [project]
 name = "arch-meeting"
-version = "0.1.0"
+version = "0.2.0"
 description = "Live architecture-discussion board: variants as tabs, diagrams rendered locally, an AI agent following the meeting"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "arch_meeting_ui/static/datastar.LICENSE.md"]
+authors = [{name = "Oleksii Koval"}]
 requires-python = ">=3.10"
 dependencies = [
     "PyYAML>=6.0",
@@ -12,6 +16,9 @@ dependencies = [
     "uvicorn[standard]>=0.35",
     "watchfiles>=1.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/avkoval/arch-meeting"
 
 [dependency-groups]
 dev = ["pytest>=8", "httpx>=0.27"]
@@ -25,3 +32,6 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 only-include = ["arch_meeting.py", "diagrams.py", "screens.py", "arch_meeting_ui", "AGENTS.md"]
+
+[tool.hatch.build.targets.sdist]
+exclude = [".em-browser", ".venv", "__pycache__", "uv.lock"]

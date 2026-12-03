@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import datetime
 import hashlib
@@ -193,6 +194,91 @@ env.globals.update(
     STATUSES=STATUSES,
     fresh=lambda ts, seconds=180: time.time() - ts < seconds,
 )
+
+
+# --- static export -------------------------------------------------------------------------------------------------
+
+EXPORT_CSS = """
+body.export { background: var(--bg); }
+.xlayout { display: grid; grid-template-columns: 290px minmax(0, 1fr); }
+.toc { position: sticky; top: 46px; align-self: start; max-height: calc(100vh - 46px); overflow-y: auto;
+       padding: 10px 14px; border-right: 1px solid var(--line); background: var(--panel); }
+.toc h2 { font-size: 15px; margin: 6px 0; }
+.toc ol { padding-left: 20px; margin: 4px 0 12px; } .toc li { margin: 6px 0; font-size: 14px; }
+.toc a { color: var(--fg); text-decoration: none; } .toc a:hover { color: var(--accent); }
+.xmain { padding: 14px 22px 80px; min-width: 0; }
+.xintro { margin-bottom: 14px; }
+.xcat { border-collapse: collapse; width: 100%; background: var(--panel); margin-bottom: 26px; font-size: 14px; }
+.xcat th, .xcat td { border: 1px solid var(--line); padding: 5px 9px; text-align: left; }
+.xcat tr.st-rejected td { opacity: .6; }
+.xvariant { border-top: 2px solid var(--line); padding-top: 14px; margin-top: 28px; scroll-margin-top: 50px; }
+.xn { color: var(--muted); }
+.xst { font-size: 12px; border-radius: 10px; padding: 1px 8px; background: var(--chip); }
+.xst.st-preferred { background: var(--ok); color: #fff; } .xst.st-rejected { background: var(--bad); color: #fff; }
+.qnum { list-style: none; padding-left: 0 !important; } .qnum li { margin: 4px 0; }
+.remark { margin-top: 14px; } .remark label { font-weight: 600; font-size: 14px; display: block; margin-bottom: 4px; }
+.small { font-size: 12px; }
+@media (max-width: 1000px) { .xlayout { grid-template-columns: 1fr; } .toc { position: static; max-height: none; } }
+@media print {
+  .top .tools, .toc, .remark, .srcbox, figcaption .btn, .zbar { display: none !important; }
+  .top { position: static; } .xlayout { grid-template-columns: 1fr; }
+  .xvariant { break-before: page; } .fig { break-inside: avoid; } .fig img { max-height: none; }
+  .figs { grid-template-columns: 1fr !important; }
+}
+"""
+
+
+def _download_js(title: str, generated: str, variants: list[dict]) -> str:
+    """The expression behind \"Завантажити зауваження\": every non-empty remark in one Markdown file."""
+    slug = re.sub(r"[^\w-]+", "-", title.lower()).strip("-")[:60] or "architecture"
+    adds = ""
+    for v in variants:
+        heading = json.dumps(f"{v['n']}. {v['title']}", ensure_ascii=False)
+        adds += f"add({heading}, $r{v['n']}); "
+    return ("(() => { const nl = String.fromCharCode(10); "
+            f"const head = [{json.dumps('# Зауваження: ' + title, ensure_ascii=False)}, '', "
+            f"{json.dumps(f'Документ «{title}», стан на {generated}.', ensure_ascii=False)}, '']; const parts = [...head]; "
+            "const add = (h, t) => t && t.trim() && parts.push('## ' + h, '', t.trim(), ''); "
+            f"{adds}add('Загальні зауваження', $rg); "
+            "if (parts.length == head.length) { alert('Зауважень ще немає'); return; } "
+            "const a = document.createElement('a'); "
+            "a.href = URL.createObjectURL(new Blob([parts.join(nl)], {type: 'text/markdown;charset=utf-8'})); "
+            f"a.download = {json.dumps('зауваження-' + slug + '.md', ensure_ascii=False)}; a.click(); }})()")
+
+
+def export_html(ws: Path, only: list[str] | None = None, skip: list[str] | None = None,
+                include_rejected: bool = False, sources: bool = False) -> tuple[str, list[str]]:
+    """One self-contained page for the customer: the variants, their diagrams, numbered questions and a remarks form;
+    no advice, log, transcript or agent controls. Returns the page and warnings."""
+    data = load(ws)
+    render_all(data, ws)
+    warnings = []
+    board = read_yaml(ws / "board.yaml", {})
+    board = board if isinstance(board, dict) else {}
+    chosen = [v for v in data["variants"]
+              if (not only or v["id"] in only) and v["id"] not in (skip or [])
+              and (include_rejected or v["status"] != "rejected" or (only and v["id"] in only))]
+    for n, v in enumerate(chosen, 1):
+        v["n"] = n
+        kept = []
+        for d in v["diagrams"]:
+            if d["ok"]:
+                d["uri"] = "data:image/svg+xml;base64," + base64.b64encode(SVG[d["key"]].encode()).decode()
+                kept.append(d)
+            else:
+                warnings.append(f"{v['id']}/{d['file']}: not rendered, left out ({d['error']})")
+        v["diagrams"] = kept
+    generated = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
+    title = str(board.get("export_title") or data["title"])
+    page = env.get_template("export.html").render(
+        title=title, subtitle=board.get("export_subtitle", data["subtitle"]), intro=str(board.get("export_intro") or "").strip(),
+        variants=chosen, ids={v["id"] for v in chosen}, titles={v["id"]: v["title"] for v in chosen},
+        generated=generated, sources=sources,
+        css=(UI / "static" / "app.css").read_text(encoding="utf-8"), export_css=EXPORT_CSS,
+        datastar=(UI / "static" / "datastar.js").read_text(encoding="utf-8"),
+        store_key="am-remarks:" + hashlib.sha256((title + generated).encode()).hexdigest()[:12],
+        download_js=_download_js(title, generated, chosen))
+    return page, warnings
 
 
 # --- the agent ---------------------------------------------------------------------------------------------------
@@ -558,6 +644,11 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
             bump()
         return Response(f"{len(lines)} lines\n")
 
+    async def export(request: Request):
+        page, _warnings = await asyncio.to_thread(export_html, ws)
+        name = f"{ws.name}-{datetime.date.today().isoformat()}.html"
+        return HTMLResponse(page, headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
     async def set_status(request: Request):
         vid, status = request.path_params["vid"], request.path_params["status"]
         path = ws / "variants" / vid / "variant.yaml"
@@ -621,7 +712,8 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
     routes = [Route("/", page), Route("/updates", updates), Route("/svg/{key}.svg", svg),
               Route("/static/{name}", static), Route("/ask", ask, methods=["POST"]),
               Route("/status/{vid}/{status}", set_status, methods=["POST"]),
-              Route("/control/{what}", control, methods=["POST"]), Route("/hear", hear, methods=["POST"])]
+              Route("/control/{what}", control, methods=["POST"]), Route("/hear", hear, methods=["POST"]),
+              Route("/export", export)]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.agent, app.state.listener = agent, listener
     return app
@@ -667,6 +759,14 @@ def main(argv: list[str] | None = None) -> int:
     h.add_argument("lines", nargs="+", help='"[mm:ss] Them: text" or plain text (then --who)')
     h.add_argument("--who", default="Them")
     h.add_argument("--port", type=int, default=8790)
+    e = sub.add_parser("export", help="one static HTML page for the customer: variants and diagrams, no agent output")
+    e.add_argument("workspace", type=Path)
+    e.add_argument("-o", "--output", type=Path, help="default: WORKSPACE-NAME-DATE.html next to the workspace")
+    e.add_argument("--only", default="", help="comma-separated variant ids, in board order")
+    e.add_argument("--skip", default="", help="comma-separated variant ids to leave out")
+    e.add_argument("--include-rejected", action="store_true", help="keep variants marked rejected")
+    e.add_argument("--sources", action="store_true", help="list each variant's source documents (internal paths)")
+    e.add_argument("--open", action="store_true")
     i = sub.add_parser("init", help="create an empty workspace")
     i.add_argument("workspace", type=Path)
     args = ap.parse_args(argv)
@@ -689,6 +789,17 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"{ws} is not a folder (arch-meeting init {ws})")
     if args.cmd == "check":
         return check(ws)
+    if args.cmd == "export":
+        split = lambda text: [x.strip() for x in text.split(",") if x.strip()]
+        page, warnings = export_html(ws, split(args.only) or None, split(args.skip), args.include_rejected, args.sources)
+        out = (args.output or ws.parent / f"{ws.name}-{datetime.date.today().isoformat()}.html").expanduser().resolve()
+        out.write_text(page, encoding="utf-8")
+        for w in warnings:
+            print(f"WARN  {w}", file=sys.stderr)
+        print(f"{out}  ({len(page) // 1024} KB)")
+        if args.open:
+            webbrowser.open(out.as_uri())
+        return 0
     if args.cmd == "ask":
         append_jsonl(ws / "requests.jsonl", {"id": uuid.uuid4().hex[:8], "at": now(), "tab": args.tab,
                                              "text": args.text})

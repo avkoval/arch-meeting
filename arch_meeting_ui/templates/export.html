@@ -1,0 +1,95 @@
+{% from "_figure.html" import figure %}<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }}</title>
+<style>
+{{ css|safe }}
+{{ export_css|safe }}
+</style>
+<script type="module">{{ datastar|safe }}</script>
+</head>
+<body class="export"
+      data-signals="{zoom: '', zl: 0, _drag: null, rg: ''{% for v in variants %}, r{{ v.n }}: ''{% endfor %}}"
+      data-init="(s => { try { const o = JSON.parse(localStorage.getItem('{{ store_key }}') || '{}'); $rg = o.rg || ''{% for v in variants %}; $r{{ v.n }} = o.r{{ v.n }} || ''{% endfor %} } catch (e) {} })()"
+      data-effect="(o => { try { localStorage.setItem('{{ store_key }}', JSON.stringify(o)) } catch (e) {} })({rg: $rg{% for v in variants %}, r{{ v.n }}: $r{{ v.n }}{% endfor %}})"
+      {% include "_zoomkeys.html" %}
+      data-class:zooming="!!$zoom">
+<header class="top">
+  <div class="brand">
+    <strong>{{ title }}</strong>{% if subtitle %}<span class="muted"> · {{ subtitle }}</span>{% endif %}
+  </div>
+  <div class="tools">
+    <span class="muted small">Стан на {{ generated }}</span>
+    <button class="btn" data-on:click="{{ download_js }}" title="Один файл з усіма зауваженнями для надсилання">⇩ Завантажити зауваження</button>
+    <button class="btn ghost" data-on:click="window.print()">Друк / PDF</button>
+    <button class="btn ghost" title="Тема"
+            data-on:click="document.documentElement.dataset.theme = document.documentElement.dataset.theme == 'dark' ? 'light' : 'dark'">◐</button>
+  </div>
+</header>
+<div class="xlayout">
+  <nav class="toc">
+    <h2>Зміст</h2>
+    <ol>
+      {% for v in variants %}
+      <li><a href="#{{ v.id }}"><span class="kind-{{ v.kind }}"><span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span></span> {{ v.title }}</a>
+        {% if v.status in ('preferred', 'rejected', 'discussed') %}<span class="xst st-{{ v.status }}">{{ STATUS_LABEL[v.status] }}</span>{% endif %}
+        <span class="muted small" data-show="$r{{ v.n }}">✎</span></li>
+      {% endfor %}
+      <li><a href="#remarks">Загальні зауваження</a> <span class="muted small" data-show="$rg">✎</span></li>
+    </ol>
+    <p class="muted small">Клік на діаграмі відкриває її на весь екран: W — по ширині, H — по висоті, P — повністю,
+      2/3 — збільшення, стрілки — гортання, Esc — закрити.</p>
+  </nav>
+  <main class="xmain">
+    {% if intro %}<section class="summary xintro">{{ intro }}</section>{% endif %}
+    <table class="xcat">
+      <thead><tr><th>№</th><th>Варіант</th><th>Тип</th><th>Статус</th><th>Діаграм</th><th>Питань</th></tr></thead>
+      <tbody>
+      {% for v in variants %}
+      <tr class="st-{{ v.status }}"><td>{{ v.n }}</td><td><a href="#{{ v.id }}">{{ v.title }}</a></td>
+        <td class="kind-{{ v.kind }}"><span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span></td>
+        <td>{{ STATUS_LABEL.get(v.status, v.status) }}</td><td>{{ v.diagrams|length }}</td><td>{{ v.questions|length }}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+
+    {% for v in variants %}
+    <section id="{{ v.id }}" class="variant xvariant kind-{{ v.kind }} st-{{ v.status }}">
+      <header class="vhead">
+        <h1><span class="xn">{{ v.n }}.</span> <span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span> {{ v.title }}</h1>
+        <span class="xst st-{{ v.status }}">{{ STATUS_LABEL.get(v.status, v.status) }}</span>
+      </header>
+      {% if v.based_on and v.based_on in ids %}<p class="muted">На основі: <a href="#{{ v.based_on }}">{{ titles[v.based_on] }}</a></p>{% endif %}
+      {% if v.summary %}<div class="summary">{{ v.summary }}</div>{% endif %}
+      {% if v.changes %}<div class="box changes"><h3>Зміни відносно основи</h3><ul>{% for x in v.changes %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+      <div class="figs">
+        {% for d in v.diagrams %}{{ figure(d, 'v' ~ v.n ~ 'd' ~ loop.index, d.uri, source=False) }}{% endfor %}
+      </div>
+      <div class="cols">
+        {% if v.pros %}<div class="box pros"><h3>Переваги</h3><ul>{% for x in v.pros %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+        {% if v.cons %}<div class="box cons"><h3>Недоліки / ризики</h3><ul>{% for x in v.cons %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+        {% if v.questions %}<div class="box qs"><h3>Питання до обговорення</h3><ol class="qnum">{% for x in v.questions %}<li><b>{{ v.n }}.{{ loop.index }}</b> {{ x }}</li>{% endfor %}</ol></div>{% endif %}
+      </div>
+      {% if sources and v.sources %}<details class="sources"><summary>Джерела ({{ v.sources|length }})</summary><ul>{% for s in v.sources %}<li><code>{{ s }}</code></li>{% endfor %}</ul></details>{% endif %}
+      <div class="remark">
+        <label for="r{{ v.n }}">Зауваження до варіанту {{ v.n }} <span class="muted small">(посилайтеся на питання за номером, напр. {{ v.n }}.1)</span></label>
+        <textarea id="r{{ v.n }}" rows="3" data-bind:r{{ v.n }} placeholder="Текст зауваження…"></textarea>
+      </div>
+    </section>
+    {% endfor %}
+
+    <section id="remarks" class="variant xvariant">
+      <h1>Загальні зауваження</h1>
+      <div class="remark">
+        <textarea rows="6" data-bind:rg placeholder="Зауваження, що стосуються кількох варіантів або документа загалом…"></textarea>
+        <p class="muted small">Зауваження зберігаються в цьому браузері. Кнопка «Завантажити зауваження» формує один файл з усіма
+          зауваженнями для надсилання.</p>
+        <button class="btn primary" data-on:click="{{ download_js }}">⇩ Завантажити зауваження</button>
+      </div>
+    </section>
+  </main>
+</div>
+</body>
+</html>
