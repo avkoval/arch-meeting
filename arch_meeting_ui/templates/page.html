@@ -10,9 +10,10 @@
   (() => { try { const t = localStorage.getItem('am-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {} })();
 </script>
 </head>
-<body data-signals="{tab: '{{ first }}', cmp: false, left: '{{ left }}', right: '{{ right }}', zoom: '', zl: 0, _drag: null, ask: '', flash: '', beat: 0, _side: true, _onlytab: false, _src: false}"
-      data-init="(h => h && ($tab = h))(decodeURIComponent(location.hash.slice(1)))"
-      data-effect="history.replaceState(null, '', '#' + $tab)"
+<body data-signals="{tab: '{{ first }}', cmp: false, left: '{{ left }}', right: '{{ right }}', zoom: '', zl: 0, _drag: null, ask: '', flash: '', beat: 0, quiet: {{ quiet }}, batch: {{ batch }}, _side: true, _onlytab: false, _src: false}"
+      data-init="(h => h && ($tab = h))(decodeURIComponent(location.hash.slice(1))); try { $_side = localStorage.getItem('am-side') != '0' } catch (e) {}"
+      data-effect="history.replaceState(null, '', '#' + $tab); try { localStorage.setItem('am-side', $_side ? '1' : '0') } catch (e) {}"
+      data-on:keydown__window.capture="!$zoom && !evt.ctrlKey && !evt.metaKey && !evt.altKey && !['TEXTAREA', 'INPUT', 'SELECT'].includes(evt.target.tagName) && 'AaФф'.includes(evt.key) && evt.key.length == 1 && (evt.preventDefault(), $_side = !$_side)"
       data-on:hashchange__window="(h => h && h != $tab && ($tab = h))(decodeURIComponent(location.hash.slice(1)))"
       {% include "_zoomkeys.html" %}
       data-class:noside="!$_side" data-class:zooming="!!$zoom">
@@ -22,9 +23,12 @@
   </div>
   <div class="tools">
     <span class="flash" data-show="$flash" data-text="$flash" data-on:click="$flash = ''"></span>
-    <button class="btn ghost" data-on:click="$cmp = !$cmp; $cmp && $tab != $left && ($right = $tab)" data-class:on="$cmp" title="Порівняти два варіанти">⇆ Порівняння</button>
+    <select class="mtype" title="Тип зустрічі: розділи дошки та інструкції агента" data-on:change="@post('/type/' + evt.target.value)">
+      {% for t, spec in TYPES.items() %}<option value="{{ t }}"{% if t == meeting_type %} selected{% endif %}>{{ spec.label }}</option>{% endfor %}
+    </select>
+    {% if variants|length > 1 %}<button class="btn ghost" data-on:click="$cmp = !$cmp; $cmp && $tab != $left && ($right = $tab)" data-class:on="$cmp" title="Порівняти два варіанти">⇆ Порівняння</button>{% endif %}
     <a class="btn ghost" href="/export" title="Статичний HTML для Замовника: варіанти й діаграми без порад і журналу">⇩ Експорт HTML</a>
-    <button class="btn ghost" data-on:click="$_side = !$_side" title="Панель агента">☰ Агент</button>
+    <button class="btn ghost" data-on:click="$_side = !$_side" data-class:on="$_side" title="Панель агента: показати / сховати (клавіша A). Стан запам'ятовується в цьому браузері">☰ Агент</button>
     <button class="btn ghost" title="Тема"
             data-on:click="(t => (document.documentElement.dataset.theme = t, localStorage.setItem('am-theme', t)))(document.documentElement.dataset.theme == 'dark' ? 'light' : 'dark')">◐</button>
   </div>

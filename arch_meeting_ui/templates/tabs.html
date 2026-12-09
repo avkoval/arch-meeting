@@ -8,6 +8,11 @@
       {% if fresh(v.updated) %}<span class="new" title="змінено щойно">●</span>{% endif %}
     </button>
     {% endfor %}
+    {% for sec in sections %}
+    <button class="tab sectab{% if sec.extra %} extra{% endif %}" data-on:click="$tab = '{{ sec.id }}'" data-class:active="$tab == '{{ sec.id }}'">
+      {{ sec.title }} <span class="count">{{ sec['items']|length }}</span>
+    </button>
+    {% endfor %}
   </div>
   <div class="tabrow cmprow" data-show="$cmp">
     <label>Ліворуч

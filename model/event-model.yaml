@@ -20,11 +20,56 @@ glossary:
     of new transcript lines and requests
   agent inbox: transcript lines and requests that no agent run has seen yet
   meeting summary: the exported file with every variant, its status, the advice and the open questions
+  meeting type: what the meeting is for — architecture, generic, daily, feature, demo, estimate or incident; picks the
+    board sections and the agent's instructions for the type; kept as `type` in board.yaml (none means architecture)
+  board section: one list on the board for a meeting type (decisions, action items, blockers, …), kept in
+    sections/<id>.yaml in the workspace; shown as a tab next to the variant tabs
+  section item: one entry of a board section — text, transcript time, evidence, who added it (agent run, attached
+    session or host) and a status the host sets (open, done, dropped)
+  agent panel: the right-hand panel with listening, requests, agent state, advice and log; only for our side, hidden
+    before the screen is shared; the board tabs and sections are what the customer may see
+  agent pace: how soon transcript lines alone start a run — after a pause in the talk (1–60 s) or after a number of
+    lines (1–30), whichever comes first, kept in .arch-meeting/agent.yaml
+  project: the repository a meeting is about; the workspace names it as `project` in board.yaml
+  project settings: .arch-meeting-settings.yaml in the root of the project repository, committed with it — document
+    folders, code folders, tracker, default meeting type, index limits; never tokens or passwords
+  document group: one entry of `docs` in the project settings — a folder with a label and a priority (1 = most
+    authoritative, e.g. the customer's requirements); a plain folder name is a group labelled by the folder, after the
+    labelled ones. The index has one section per group, and the lowest-priority groups are shortened first
+  tracker: where the project's tickets live, YouTrack, GitLab, GitHub or Jira — reached through an MCP server or a
+    command-line tool (glab, gh, jira), whichever the settings name or the setup finds
+  project index: .arch-meeting/index.md in the project (git-ignored) — one line per document, the glossary, the code
+    modules and the open tickets; short enough to go into every agent run, which then opens full files on demand
+  participant: a person on the call with their side — us, partner or customer; listed for the meeting, so owners
+    and "who said it" come from the list and "Them" (the call's audio) is never taken to mean the customer
+  meeting notes: the org file written from the whole transcript after the meeting — metadata, TL;DR, topics with
+    times, the transcript by topic, decisions, action items, open questions — in the project's meetings/ folder
+  catch-up: transcript lines the agent has not processed (an outage, a restart), given to it in order, in chunks
+  attached session: an interactive Claude Code or Codex session that connects to a running board over MCP and takes
+    the agent inbox instead of the headless runner
+  agent process: arch-meeting agent WS --start — the headless runner as its own process, apart from the board;
+    pid in .arch-meeting/agent.pid, state in .arch-meeting/agent.status.json, output in .arch-meeting/agent.log. It
+    reads the agent inbox from the workspace files, so it works with or without listening and outlives a board restart
+  listening process: arch-meeting listen WS --attach or --record — follows a voice-to-clip recording as its own
+    process and appends the lines to transcript.md; it never calls the agent. Pid in .arch-meeting/listen.pid,
+    cursor, recording folder and mode in .arch-meeting/listen.yaml, state in .arch-meeting/listen.status.json
+    (state, mode, since, cursor, the last 8 lines, last error), output in .arch-meeting/listen.log
+  agent pause: the agent process stays alive but starts no runs; kept as paused in .arch-meeting/agent.yaml, so it
+    holds across a restart of the agent process; items wait in the inbox files
+  attach (listening): follow the recording that is already running, from the cursor kept for it, or from its first
+    line when the recording is new to this workspace
+  record (listening): start a new voice-to-clip recording and follow it from its first line
+  inbox files: requests.jsonl (requests not yet handled) and transcript.md (lines after processed_until in
+    agent.yaml) — the only way requests and transcript lines reach the agent process
 chapters:
   - {id: board, title: Board}
   - {id: agent, title: Agent}
   - {id: listening, title: Listening}
   - {id: decisions, title: Decisions}
+  - {id: meeting-types, title: Meeting types}
+  - {id: project, title: Project settings and index}
+  - {id: attach, title: Attached session}
+  - {id: processes, title: Agent and listening as processes}
 
 screens:
   board:
@@ -291,6 +336,57 @@ slices:
         given: [{type: transcript/lines-received, lines: [t-43]}]
         when: {type: agent/run, items: [t-43], seconds_since_last_run: 10}
         then: []
+      - name: lines alone start a run after the pause set on the board
+        given:
+          - {type: agent/pace-set, quiet: 4, batch: 10}
+          - {type: transcript/lines-received, lines: [t-43, t-44]}
+        when: {type: agent/run, items: [t-43, t-44], seconds_of_silence: 5}
+        then: [{type: agent/run-started, run: 7, items: [t-43, t-44]}]
+      - name: lines alone start a run once the batch is full, even while people still talk
+        given:
+          - {type: agent/pace-set, quiet: 12, batch: 3}
+          - {type: transcript/lines-received, lines: [t-45, t-46, t-47]}
+        when: {type: agent/run, items: [t-45, t-46, t-47], seconds_of_silence: 1}
+        then: [{type: agent/run-started, run: 8, items: [t-45, t-46, t-47]}]
+      - name: the run gets the instructions of the meeting type and the project index
+        given:
+          - {type: meeting/type-chosen, type: daily}
+          - {type: meeting/project-linked, project: ~/dev/od-portal}
+          - {type: index/built, project: ~/dev/od-portal, file: .arch-meeting/index.md, size_kb: 22}
+          - {type: transcript/lines-received, lines: [t-50]}
+        when: {type: agent/run, items: [t-50]}
+        then: [{type: agent/run-started, run: 9, instructions: [AGENTS.md, agents/daily.md],
+                prompt_includes: [~/dev/od-portal/.arch-meeting/index.md], read_only: [docs, code]}]
+      - name: a resumed run gets the index path, not the text again, until the index is rebuilt
+        given:
+          - {type: index/built, project: ~/dev/od-portal, size_kb: 30}
+          - {type: agent/run-finished, run: 9, session: meeting-session, index_given: true}
+          - {type: transcript/lines-received, lines: [t-51]}
+        when: {type: agent/run, items: [t-51]}
+        then: [{type: agent/run-started, run: 10, prompt_includes: ['index path: unchanged since you read it']}]
+      - name: a batch never grows past the catch-up chunk; older waiting lines go first
+        given: [{type: transcript/lines-received, lines: 110}]
+        when: {type: agent/run, items: 110, chunk: 60}
+        then: [{type: agent/run-started, items: 60, waiting: 50}]
+      - name: the tracker is open to the run read-only, through the access the settings name
+        given:
+          - {type: settings/checked, project: ~/dev/od-portal, tracker: {kind: gitlab, project: od/portal,
+             access: cli, cli: glab}}
+          - {type: request/added, request: r-11, text: 'What does #212 say about the harvest schedule?'}
+        when: {type: agent/run, items: [r-11]}
+        then: [{type: agent/run-started, run: 10,
+                tools_allowed: ['Bash(glab issue view:*)', 'Bash(glab issue list:*)'],
+                tools_refused: ['glab issue create', 'glab issue update', 'glab issue note']}]
+      - name: an edit in the project's code or documents is refused; the workspace is the only place the agent writes
+        given: [{type: meeting/project-linked, project: ~/dev/od-portal}]
+        when: {type: agent/run, items: [r-12], edits: [~/dev/od-portal/src/harvest.py]}
+        then_error: 'forbidden: the project is read-only for the agent'
+      - name: while a session is attached the headless runner does not start
+        given:
+          - {type: session/attached, session: s-1, client: claude-code}
+          - {type: request/added, request: r-13}
+        when: {type: agent/run, items: [r-13]}
+        then: []
       - name: a run that takes too long is stopped and its items go back to the inbox
         given: [{type: agent/run-started, run: 5, items: [r-9]}]
         when: {type: agent/run, items: [r-9], seconds: 400}
@@ -299,6 +395,18 @@ slices:
         given: [{type: request/added, request: r-1}]
         when: {type: agent/run, items: [r-1], claude: missing}
         then: [{type: agent/run-failed, reason: Claude Code (claude) not found}]
+      - name: the agent works without listening, on requests from the board alone
+        given:
+          - {type: agent/process-started, pid: 41190}
+          - {type: request/added, request: r-20, file: requests.jsonl}
+        when: {type: agent/run, items: [r-20], listening: off}
+        then: [{type: agent/run-started, run: 12, items: [r-20], in: agent process}]
+      - name: the agent process takes transcript lines from transcript.md after processed_until
+        given:
+          - {type: agent/run-finished, run: 12, processed_until: t-180}
+          - {type: transcript/lines-received, last_line: 183, file: transcript.md}
+        when: {type: agent/run, seconds_of_silence: 13}
+        then: [{type: agent/run-started, run: 13, items: [t-181, t-182, t-183]}]
 
   - id: propose-variant
     chapter: agent
@@ -363,10 +471,33 @@ slices:
         when: {type: advice/give, kind: risk, variant: proposal-a, based_on: [t-44],
                text: Proposal A deploys to Kubernetes; the customer has no team to run it.}
         then: [{type: advice/given, advice: a-13, kind: risk, variant: proposal-a}]
+      - name: a gap between what is said and the documents, code or tickets is raised with its evidence
+        given:
+          - {type: index/built, project: ~/dev/od-portal}
+          - {type: transcript/lines-received, lines: [{id: t-60, speaker: Them, text: 'Harvesting already runs every hour.'}]}
+        when: {type: advice/give, kind: gap, based_on: [t-60],
+               text: 'The harvest job is scheduled once a day, not every hour.',
+               evidence: ['~/dev/od-portal/deploy/cron.yaml:L14', 'ТЗ 4.7']}
+        then: [{type: advice/given, advice: a-20, kind: gap, evidence: ['~/dev/od-portal/deploy/cron.yaml:L14', 'ТЗ 4.7']}]
+      - name: when the talk does not fit the meeting type the agent suggests another type once
+        given:
+          - {type: meeting/type-chosen, meeting_type: daily}
+          - {type: transcript/lines-received, minutes: 20, decisions: 3, people_updates: 0}
+        when: {type: advice/give, kind: suggestion, suggests_type: generic,
+               text: 'Розмова — робоча сесія, а не щоденна зустріч: рекомендується тип «Загальна зустріч».'}
+        then: [{type: advice/given, advice: a-30, kind: suggestion, suggests_type: generic}]
+      - name: a gap without evidence is refused
+        given: []
+        when: {type: advice/give, kind: gap, text: 'The code does not allow this.'}
+        then_error: 'invalid: a gap names at least one file, document or ticket as evidence'
+      - name: an attached session gives advice the same way as a headless run
+        given: [{type: session/attached, session: s-1, client: claude-code}]
+        when: {type: advice/give, kind: risk, text: 'Two teams own the same database.', by: session s-1}
+        then: [{type: advice/given, advice: a-21, kind: risk, by: session s-1}]
       - name: an unknown kind is refused
         given: []
         when: {type: advice/give, kind: opinion, text: x}
-        then_error: 'invalid: kind must be suggestion, risk, question, argument or answer'
+        then_error: 'invalid: kind must be suggestion, risk, question, argument, answer or gap'
       - name: advice about a variant that does not exist is refused
         given: []
         when: {type: advice/give, kind: risk, variant: no-such, text: x}
@@ -426,31 +557,40 @@ slices:
     type: state-change
     screen: board
     command: listening/start
+    route: 'arch-meeting listen WS --attach | --record; panel: «Слухати поточний запис», «Записувати і слухати»'
     events: [listening/started]
     gwt:
-      - name: the host starts following the transcript from the current line
+      - name: attach follows the recording that is running, from the line where this workspace stopped
+        given: [{type: listening/stopped, recording: ~/meetings/2026-12-09_10.00, last_line: 180}]
+        when: {type: listening/start, mode: attach, recording: {folder: ~/meetings/2026-12-09_10.00, lines: 240}}
+        then: [{type: listening/started, mode: attach, since: 181, pid: 41207, pid_file: .arch-meeting/listen.pid}]
+      - name: attach to a recording new to this workspace starts from its first line; the agent catches up
+        given: [{type: listening/stopped, recording: ~/meetings/2026-12-08_15.00, last_line: 412}]
+        when: {type: listening/start, mode: attach, recording: {folder: ~/meetings/2026-12-09_10.00, lines: 240}}
+        then: [{type: listening/started, mode: attach, since: 1, recording: ~/meetings/2026-12-09_10.00}]
+      - name: record starts a new voice-to-clip recording and follows it from its first line
         given: []
-        when: {type: listening/start, recording: {mode: meeting, lines: 120}}
-        then: [{type: listening/started, since: 120, at: '14:02'}]
-      - name: listening again continues after the last line already read
-        given: [{type: listening/stopped, last_line: 180}]
-        when: {type: listening/start}
-        then: [{type: listening/started, since: 181}]
+        when: {type: listening/start, mode: record, recording: null}
+        then: [{type: listening/started, mode: record, since: 1, started: 'voice-to-clip --meeting'}]
+      - name: attach with no recording running says how to start one
+        given: []
+        when: {type: listening/start, mode: attach, recording: null}
+        then_error: 'not-found: no recording; use «Записувати і слухати» or arch-meeting listen WS --record'
+      - name: record while a recording runs is refused; attach to it instead
+        given: []
+        when: {type: listening/start, mode: record, recording: {folder: ~/meetings/2026-12-09_10.00, lines: 240}}
+        then_error: 'conflict: a recording is running; use --attach'
+      - name: a second listening process for the same workspace is refused
+        given: [{type: listening/started, pid: 41207}]
+        when: {type: listening/start, mode: attach}
+        then_error: 'conflict: listening already runs (pid 41207)'
       - name: without voice-to-clip the start says what is missing
         given: []
-        when: {type: listening/start, voice_to_clip: missing}
+        when: {type: listening/start, mode: attach, voice_to_clip: missing}
         then_error: voice-to-clip not found
-      - name: with no meeting being recorded the start says so
-        given: []
-        when: {type: listening/start, recording: null}
-        then_error: 'no meeting recording; start one with voice-to-clip meeting'
-      - name: listening twice is refused
-        given: [{type: listening/started, since: 120}]
-        when: {type: listening/start}
-        then_error: conflict
       - name: listening is started only from this computer
         given: []
-        when: {type: listening/start, client: 192.0.2.7}
+        when: {type: listening/start, mode: attach, client: 192.0.2.7}
         then_error: forbidden
 
   - id: stop-listening
@@ -458,14 +598,25 @@ slices:
     type: state-change
     screen: board
     command: listening/stop
+    route: 'arch-meeting listen WS --stop [--stop-recording]; panel: «Не слухати», «Зупинити запис»'
     events: [listening/stopped]
     gwt:
-      - name: the host stops following; lines already received still go to the agent
+      - name: the host stops following; the recording goes on and the agent keeps the lines already written
         given:
-          - {type: listening/started, since: 120}
-          - {type: transcript/lines-received, lines: [t-41, t-42], last_line: 180}
+          - {type: listening/started, pid: 41207, since: 120}
+          - {type: transcript/lines-received, last_line: 180, file: transcript.md}
         when: {type: listening/stop}
-        then: [{type: listening/stopped, last_line: 180, inbox_kept: [t-41, t-42]}]
+        then: [{type: listening/stopped, pid: 41207, last_line: 180, recording: kept}]
+      - name: stop with the recording ends the voice-to-clip recording as well
+        given: [{type: listening/started, pid: 41207, mode: record}]
+        when: {type: listening/stop, stop_recording: true}
+        then: [{type: listening/stopped, pid: 41207, recording: stopped}]
+      - name: stopping listening does not stop the agent
+        given:
+          - {type: listening/started, pid: 41207}
+          - {type: agent/process-started, pid: 41190}
+        when: {type: listening/stop}
+        then: [{type: listening/stopped, pid: 41207, agent: still running}]
       - name: stopping when not listening is refused
         given: []
         when: {type: listening/stop}
@@ -489,10 +640,30 @@ slices:
         given: [{type: listening/started, since: 122}]
         when: {type: transcript/tail, cli: 'voice-to-clip meeting tail --since 122 --wait 20 --json', output: []}
         then: []
+      - name: two boards follow the same recording, each from its own cursor
+        given:
+          - {type: listening/started, board: 'arch :8790', since: 120}
+          - {type: listening/started, board: 'feature :8791', since: 95}
+        when: {type: transcript/tail, board: 'feature :8791', cli: 'voice-to-clip meeting tail --since 95 --wait 20 --json',
+               output: [{n: 96, source: system, text: 'Then the export must be in CSV.'}]}
+        then: [{type: transcript/lines-received, board: 'feature :8791', last_line: 96,
+                cursor_file: .arch-meeting/listen.yaml}]
       - name: a failing tail is retried and logged, listening continues
         given: [{type: listening/started, since: 122}]
         when: {type: transcript/tail, exit_code: 1, stderr: no session}
         then_error: 'voice-to-clip tail failed: no session; retrying in 5 s'
+      - name: the listening process writes the lines to transcript.md and nowhere else; it does not call the agent
+        given: [{type: listening/started, pid: 41207, since: 122}]
+        when: {type: transcript/tail, output: [{n: 123, source: mic, text: 'Then S3 from the start.'}]}
+        then: [{type: transcript/lines-received, last_line: 123, file: transcript.md,
+                appended: '[18:17] Me: Then S3 from the start.', agent_called: false,
+                status_file: {path: .arch-meeting/listen.status.json, cursor: 123,
+                              recent_last: 'Me: Then S3 from the start.'}}]
+      - name: listening keeps going while the board is restarted
+        given: [{type: listening/started, pid: 41207, since: 122}]
+        when: {type: transcript/tail, board: restarting,
+               output: [{n: 123, source: system, text: 'And the old files?'}]}
+        then: [{type: transcript/lines-received, last_line: 123, file: transcript.md}]
 
   - id: show-listening-status
     chapter: listening
@@ -501,14 +672,25 @@ slices:
     read_model: listening-status
     events: [listening/started, listening/stopped, transcript/lines-received]
     gt:
-      - name: while listening the sidebar shows since when and the last line heard
+      - name: while listening the panel shows the mode, since when and the last line heard
         given:
-          - {type: listening/started, since: 120, at: '14:02'}
+          - {type: listening/started, pid: 41207, mode: attach, since: 120, at: '14:02'}
           - {type: transcript/lines-received, lines: [{id: t-122, speaker: Them, text: 'And who maintains it?'}]}
-        then: {listening: 'following since 14:02', last: 'Them: And who maintains it?', buttons: [Stop listening]}
-      - name: when not listening it offers to start
+        then: {listening: 'слухаю поточний запис з 14:02', last: 'Them: And who maintains it?',
+               buttons: [Не слухати, Зупинити запис]}
+      - name: when not listening it offers both ways to start
         given: []
-        then: {listening: not listening, buttons: [Start listening]}
+        then: {listening: не слухаю, buttons: [Слухати поточний запис, Записувати і слухати]}
+      - name: a board started while listening runs finds it by the pid file and shows its state file
+        given: [{type: listening/started, pid: 41207, since: 120, at: '14:02'}]
+        params: {board: restarted at 14:30,
+                 status_file: {state: listening, mode: attach, cursor: 140, recent: ['Them: And the old files?']}}
+        then: {listening: 'слухаю поточний запис з 14:02', pid: 41207, last: 'Them: And the old files?'}
+      - name: a listening process that died is shown as stopped, with the last line of its log
+        given: [{type: listening/started, pid: 41207}]
+        params: {pid_alive: false, log_tail: 'voice-to-clip: recording stopped'}
+        then: {listening: 'слухання зупинилося: voice-to-clip: recording stopped',
+               buttons: [Слухати поточний запис, Записувати і слухати]}
 
   # ── Decisions ──────────────────────────────────────────────────────────────────────────────────────────────────
   - id: mark-variant-status
@@ -591,3 +773,842 @@ slices:
         given: [{type: workspace/variant-loaded, variant: proposal-a, status: discussed}]
         when: {type: meeting/export-summary}
         then: [{type: meeting/summary-exported, preferred: null, first_line: No variant is preferred yet.}]
+      - name: the export of a daily lists its action items with owner, due date and status
+        given:
+          - {type: meeting/type-chosen, meeting_type: daily}
+          - {type: section/item-added, section: action-items, item: i-4, owner: Олена, due: '2026-12-11'}
+          - {type: section/item-marked, item: i-4, status: done}
+        when: {type: meeting/export-summary, cli: 'arch-meeting export ~/meetings/od-daily'}
+        then: [{type: meeting/summary-exported, sections: [people, blockers, tickets, decisions, action-items],
+                action_items: [{item: i-4, owner: Олена, due: '2026-12-11', status: done}]}]
+      - name: every section of the type is exported; dropped items and private advice are left out
+        given:
+          - {type: meeting/type-chosen, meeting_type: demo}
+          - {type: section/item-added, section: defects, item: i-8}
+          - {type: section/item-added, section: defects, item: i-9}
+          - {type: section/item-marked, item: i-9, status: dropped}
+          - {type: advice/given, advice: a-30, kind: gap}
+        when: {type: meeting/export-summary}
+        then: [{type: meeting/summary-exported, sections: [remarks, accepted, defects, decisions, action-items],
+                defects: [i-8], left_out: [dropped items, advice, log, transcript]}]
+      - name: a section can be left out of one export
+        given: [{type: meeting/type-chosen, meeting_type: feature}]
+        when: {type: meeting/export-summary, cli: 'arch-meeting export WS --skip code-constraints'}
+        then: [{type: meeting/summary-exported, sections: [acceptance-criteria, open-questions, gaps, proposed-tickets,
+                decisions]}]
+
+  # ── Agent: pace and panel (review 2026-12-04, already built) ────────────────────────────────────────────────────
+  - id: set-agent-pace
+    chapter: agent
+    type: state-change
+    screen: board
+    command: agent/set-pace
+    events: [agent/pace-set]
+    gwt:
+      - name: the host shortens the pause before lines alone start a run
+        given: []
+        when: {type: agent/set-pace, quiet: 4, batch: 3}
+        then: [{type: agent/pace-set, quiet: 4, batch: 3, written_to: .arch-meeting/agent.yaml}]
+      - name: the pace is kept when the server restarts
+        given: [{type: agent/pace-set, quiet: 4, batch: 3}]
+        when: {type: agent/set-pace, restart: true}
+        then: []
+      - name: values outside the range are brought to the nearest limit
+        given: []
+        when: {type: agent/set-pace, quiet: 0, batch: 99}
+        then: [{type: agent/pace-set, quiet: 1, batch: 30}]
+      - name: the meeting type brings its default pace
+        given: []
+        when: {type: agent/set-pace, meeting_type: daily, set_by_host: false}
+        then: [{type: agent/pace-set, quiet: 4, batch: 3, from: type default}]
+      - name: a pace the host set is kept when the type changes
+        given:
+          - {type: agent/pace-set, quiet: 6, batch: 5, by: host}
+          - {type: meeting/type-chosen, meeting_type: architecture}
+        when: {type: agent/set-pace, meeting_type: architecture, set_by_host: true}
+        then: []
+
+  - id: show-agent-panel
+    chapter: agent
+    type: state-view
+    screen: board
+    read_model: agent-panel
+    events: [agent/pace-set]
+    gt:
+      - name: the A key hides the panel; the browser remembers it, so a reload keeps it hidden
+        given: []
+        params: {key: A, then: reload}
+        then: {panel: hidden, remembered_in: this browser}
+      - name: the key does nothing while a text field has the focus or a diagram is zoomed
+        given: []
+        params: {key: A, focus: request box}
+        then: {panel: shown, typed: A}
+      - name: the panel shows the pace as a slider for the pause and a field for the lines
+        given: [{type: agent/pace-set, quiet: 4, batch: 3}]
+        then: {pause: 4 s, lines: 3}
+
+  # ── Meeting types ──────────────────────────────────────────────────────────────────────────────────────────────
+  - id: meeting-types
+    chapter: meeting-types
+    type: state-view
+    screen: choose-type
+    read_model: meeting-types
+    events: [settings/checked]
+    gt:
+      - name: the built-in types, each with its board sections
+        given: []
+        then:
+          types:
+            - {type: architecture, label: Архітектура, sections: [variants, decisions, action-items],
+               pace: {quiet: 12, batch: 10}}
+            - {type: generic, label: Загальна зустріч, sections: [agenda, decisions, action-items, risks, open-questions],
+               pace: {quiet: 8, batch: 6}}
+            - {type: daily, label: Щоденна зустріч, sections: [people, blockers, tickets, decisions, action-items],
+               pace: {quiet: 4, batch: 3}}
+            - {type: feature, label: Обговорення функції,
+               sections: [acceptance-criteria, open-questions, gaps, code-constraints, proposed-tickets, decisions],
+               pace: {quiet: 8, batch: 6}}
+            - {type: demo, label: Демонстрація / приймання, sections: [remarks, accepted, defects, decisions, action-items],
+               pace: {quiet: 6, batch: 4}}
+            - {type: estimate, label: Оцінка / пресейл, sections: [scope, assumptions, out-of-scope, risks, open-questions],
+               pace: {quiet: 10, batch: 8}}
+            - {type: incident, label: Розбір інциденту, sections: [timeline, impact, causes, decisions, actions],
+               pace: {quiet: 8, batch: 6}}
+      - name: the project's default type is offered first
+        given: [{type: settings/checked, project: ~/dev/od-portal, default_type: daily}]
+        then: {first: daily}
+
+  - id: choose-meeting-type
+    chapter: meeting-types
+    type: state-change
+    screen: choose-type
+    command: meeting/choose-type
+    route: 'arch-meeting init WS --type daily'
+    events: [meeting/type-chosen]
+    gwt:
+      - name: the type is chosen when the workspace is created
+        given: []
+        when: {type: meeting/choose-type, cli: 'arch-meeting init ~/meetings/od-daily --type daily', meeting_type: daily}
+        then: [{type: meeting/type-chosen, meeting_type: daily, written_to: board.yaml,
+                sections_created: [people, blockers, tickets, decisions, action-items]}]
+      - name: the host changes the type on the page; items already written stay in their section files
+        given:
+          - {type: meeting/type-chosen, meeting_type: generic}
+          - {type: section/item-added, section: decisions, item: i-3}
+        when: {type: meeting/choose-type, meeting_type: feature}
+        then: [{type: meeting/type-chosen, meeting_type: feature, kept: [decisions], shown_as_extra: []}]
+      - name: a workspace written before meeting types is an architecture meeting
+        given: [{type: workspace/variant-loaded, variant: as-is}]
+        when: {type: meeting/choose-type, board_yaml_type: null}
+        then: [{type: meeting/type-chosen, meeting_type: architecture, implied: true}]
+      - name: an unknown type is refused
+        given: []
+        when: {type: meeting/choose-type, meeting_type: retro}
+        then_error: 'invalid: type must be architecture, generic, daily, feature, demo, estimate or incident'
+      - name: the type is changed only from this computer
+        given: []
+        when: {type: meeting/choose-type, meeting_type: daily, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: add-section-item
+    chapter: meeting-types
+    type: state-change
+    screen: workspace-folder
+    command: section/add-item
+    events: [section/item-added]
+    gwt:
+      - name: the agent records an action item heard in the talk
+        given:
+          - {type: meeting/type-chosen, meeting_type: generic}
+          - {type: transcript/lines-received, lines: [{id: t-70, speaker: Me, text: 'Олена надішле вимоги до експорту до п''ятниці.'}]}
+        when: {type: section/add-item, section: action-items, text: Надіслати вимоги до експорту, owner: Олена,
+               due: '2026-12-11', at: '12:40', based_on: [t-70]}
+        then: [{type: section/item-added, section: action-items, item: i-4, owner: Олена, due: '2026-12-11',
+                status: open, by: agent run 12, written_to: sections/action-items.yaml}]
+      - name: on a daily, a ticket named in the talk is checked against the tracker
+        given:
+          - {type: meeting/type-chosen, meeting_type: daily}
+          - {type: transcript/lines-received, lines: [{id: t-71, speaker: Them, text: 'Двісті дванадцятий я закрив.'}]}
+        when: {type: section/add-item, section: tickets, ticket: '#212', said: closed, tracker_state: in review,
+               based_on: [t-71]}
+        then: [{type: section/item-added, section: tickets, item: i-5, ticket: '#212', mismatch: true}]
+      - name: on a feature meeting a constraint found in the code is recorded with its place
+        given: [{type: meeting/type-chosen, meeting_type: feature}]
+        when: {type: section/add-item, section: code-constraints,
+               text: 'Експорт будується синхронно в запиті; 50 000 рядків не вкладуться в 30 с тайм-аут.',
+               evidence: ['~/dev/od-portal/src/export/views.py:L88']}
+        then: [{type: section/item-added, section: code-constraints, item: i-6,
+                evidence: ['~/dev/od-portal/src/export/views.py:L88']}]
+      - name: a proposed ticket is written on the board, never created in the tracker
+        given: [{type: meeting/type-chosen, meeting_type: feature}]
+        when: {type: section/add-item, section: proposed-tickets, title: Асинхронний експорт CSV,
+               description: …, links: ['#212']}
+        then: [{type: section/item-added, section: proposed-tickets, item: i-7, created_in_tracker: false}]
+      - name: a section that the meeting type does not have is refused
+        given: [{type: meeting/type-chosen, meeting_type: daily}]
+        when: {type: section/add-item, section: variants, text: x}
+        then_error: 'not-found: a daily meeting has people, blockers, tickets, decisions, action-items'
+      - name: an item without text is refused
+        given: [{type: meeting/type-chosen, meeting_type: generic}]
+        when: {type: section/add-item, section: decisions, text: ''}
+        then_error: invalid
+
+  - id: mark-section-item
+    chapter: meeting-types
+    type: state-change
+    screen: board
+    command: section/mark-item
+    events: [section/item-marked]
+    gwt:
+      - name: the host marks an action item done
+        given: [{type: section/item-added, section: action-items, item: i-4, status: open}]
+        when: {type: section/mark-item, section: action-items, item: i-4, status: done}
+        then: [{type: section/item-marked, section: action-items, item: i-4, status: done}]
+      - name: a wrong item is dropped, not deleted
+        given: [{type: section/item-added, section: decisions, item: i-3}]
+        when: {type: section/mark-item, section: decisions, item: i-3, status: dropped}
+        then: [{type: section/item-marked, section: decisions, item: i-3, status: dropped}]
+      - name: an id is unique only inside its section, so the same id in another section is left as it is
+        given:
+          - {type: section/item-added, section: action-items, item: i-1, status: open}
+          - {type: section/item-added, section: decisions, item: i-1, status: open}
+        when: {type: section/mark-item, section: decisions, item: i-1, status: done}
+        then: [{type: section/item-marked, section: decisions, item: i-1, status: done}]
+      - name: the agent cannot mark an item
+        given: [{type: section/item-added, section: action-items, item: i-4}]
+        when: {type: section/mark-item, section: action-items, item: i-4, status: done, by: agent run 13}
+        then_error: forbidden
+      - name: an unknown status is refused
+        given: [{type: section/item-added, section: action-items, item: i-4}]
+        when: {type: section/mark-item, section: action-items, item: i-4, status: maybe}
+        then_error: 'invalid: status must be open, done or dropped'
+
+  - id: show-board-sections
+    chapter: meeting-types
+    type: state-view
+    screen: board
+    read_model: board-sections
+    events: [meeting/type-chosen, section/item-added, section/item-marked, workspace/variant-loaded]
+    gt:
+      - name: each section of the type is a tab with its items in the order they were said
+        given:
+          - {type: meeting/type-chosen, meeting_type: generic}
+          - {type: section/item-added, section: decisions, item: i-1, at: '12:10', text: Експорт лише у CSV}
+          - {type: section/item-added, section: decisions, item: i-3, at: '12:31', text: Без XLSX у першій версії}
+        then: {tabs: [agenda, decisions, action-items, risks, open-questions],
+               decisions: [{item: i-1, at: '12:10'}, {item: i-3, at: '12:31'}]}
+      - name: an architecture meeting keeps its variant tabs first, then its sections
+        given:
+          - {type: meeting/type-chosen, meeting_type: architecture}
+          - {type: workspace/variant-loaded, variant: as-is}
+        then: {tabs: [as-is, decisions, action-items]}
+      - name: done and dropped items stay visible, dropped ones struck through
+        given:
+          - {type: section/item-added, section: action-items, item: i-4}
+          - {type: section/item-marked, item: i-4, status: dropped}
+        then: {action-items: [{item: i-4, status: dropped, struck: true}]}
+      - name: a ticket said to be in another state than the tracker shows is flagged
+        given: [{type: section/item-added, section: tickets, item: i-5, ticket: '#212', mismatch: true}]
+        then: {tickets: [{item: i-5, flag: 'сказано «закрито», у трекері — in review'}]}
+      - name: an item's evidence opens as a link; paths outside the project are shown as text
+        given: [{type: section/item-added, section: code-constraints, item: i-6,
+                 evidence: ['~/dev/od-portal/src/export/views.py:L88']}]
+        then: {code-constraints: [{item: i-6, evidence: [{text: 'src/export/views.py:L88', link: true}]}]}
+
+  # ── Project settings and index ─────────────────────────────────────────────────────────────────────────────────
+  - id: draft-project-settings
+    chapter: project
+    type: translation
+    command: settings/draft
+    route: 'arch-meeting setup PROJECT'
+    events: [settings/drafted]
+    gwt:
+      - name: the setup finds the tracker from the git remote and the installed tool
+        given: []
+        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/od-portal',
+               found: {remote: 'git@gitlab.example.org:od/portal.git', tools: [glab], doc_folders: [docs, plan]}}
+        then: [{type: settings/drafted, file: ~/dev/od-portal/.arch-meeting-settings.yaml,
+                tracker: {kind: gitlab, project: od/portal, access: cli, cli: glab}, docs: [docs, plan], code: [.],
+                default_type: generic, to_confirm: [default_type]}]
+      - name: ticket ids in commit messages and a connected MCP server point to YouTrack
+        given: []
+        when: {type: settings/draft, found: {commit_ids: [ODP-41, ODP-57], mcp_servers: [youtrack], tools: []}}
+        then: [{type: settings/drafted, tracker: {kind: youtrack, project: ODP, access: mcp, mcp_server: youtrack}}]
+      - name: with both an MCP server and a command-line tool the one that needs no extra login is chosen
+        given: []
+        when: {type: settings/draft, found: {remote: 'git@github.com:example/portal.git', tools: [gh],
+               gh_logged_in: true, mcp_servers: [github], mcp_needs_login: true}}
+        then: [{type: settings/drafted, tracker: {kind: github, access: cli, cli: gh}, alternative: {access: mcp}}]
+      - name: with --agent a headless run reads README and CLAUDE.md and fills what the scan could not, with reasons
+        given: []
+        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/od-portal --agent',
+               found: {remote: null, tools: []}}
+        then: [{type: settings/drafted, helper: agent,
+                tracker: {kind: jira, project: ODP, access: cli, cli: jira}, reasons: ['README.md:L12 links to Jira'],
+                to_confirm: [tracker]}]
+      - name: what neither the scan nor the agent knows is left as a question in the file
+        given: []
+        when: {type: settings/draft, found: {remote: null, tools: [], commit_ids: []}}
+        then: [{type: settings/drafted, tracker: null, questions_in_file: ['# ? Де зберігаються тікети проєкту?']}]
+      - name: an existing settings file is not overwritten; the draft goes next to it
+        given: [{type: settings/drafted, file: ~/dev/od-portal/.arch-meeting-settings.yaml}]
+        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/od-portal'}
+        then: [{type: settings/drafted, file: ~/dev/od-portal/.arch-meeting-settings.yaml.new}]
+
+  - id: check-project-settings
+    chapter: project
+    type: state-change
+    screen: terminal
+    command: settings/check
+    route: 'arch-meeting setup PROJECT --check'
+    events: [settings/checked, settings/check-failed]
+    gwt:
+      - name: the check reads one open ticket through the configured access
+        given: [{type: settings/drafted, tracker: {kind: gitlab, project: od/portal, access: cli, cli: glab}}]
+        when: {type: settings/check, cli: 'arch-meeting setup ~/dev/od-portal --check'}
+        then: [{type: settings/checked, project: ~/dev/od-portal, tracker: {kind: gitlab, access: cli},
+                open_tickets: 37, docs: 2, code: 1}]
+      - name: a tracker that does not answer fails the check with the tool's message
+        given: [{type: settings/drafted, tracker: {kind: gitlab, access: cli, cli: glab}}]
+        when: {type: settings/check, glab_exit: 1, stderr: 'not authenticated'}
+        then: [{type: settings/check-failed, reason: 'glab: not authenticated (glab auth login)'}]
+      - name: a token or password in the settings file is refused, the file is in the repository
+        given: []
+        when: {type: settings/check, file_contains: 'token: glpat-…'}
+        then_error: 'invalid: secrets do not belong in .arch-meeting-settings.yaml; use the tool''s own login'
+      - name: a folder that does not exist is named
+        given: []
+        when: {type: settings/check, docs: [docs, specs]}
+        then: [{type: settings/check-failed, reason: 'docs: specs does not exist'}]
+      - name: labelled document groups are checked field by field
+        given: []
+        when: {type: settings/check, docs: [{path: customer-requirements, label: Вимоги Замовника, priority: 1},
+                                            {path: other-docs, label: 7, priority: high}, {path: other-docs}]}
+        then: [{type: settings/check-failed, reason: 'docs other-docs: label must be text; docs other-docs: priority
+                must be a whole number; docs: other-docs is listed twice'}]
+      - name: an exclude pattern that leaves no document to index is named
+        given: [{type: settings/drafted, docs: [meetings]}]
+        when: {type: settings/check, index: {exclude: ['**/*']}, documents: [meetings/a.org, meetings/b.org]}
+        then: [{type: settings/check-failed, reason: 'index.exclude: **/* excludes every document'}]
+      - name: code in another folder is found through the local override of this computer
+        given: []
+        when: {type: settings/check, code: [{name: backend, path: ../od-backend, repo: 'git@gitlab.example.org:od/backend.git'}],
+               local_override: {backend: ~/work/od/backend}}
+        then: [{type: settings/checked, code: [{name: backend, path: ~/work/od/backend,
+                from: .arch-meeting-settings.local.yaml}]}]
+      - name: code that is not on this computer is cloned for the meetings, read-only
+        given: []
+        when: {type: settings/check, cli: 'arch-meeting setup ~/dev/od-portal --check --clone',
+               code: [{name: backend, path: ../od-backend, repo: 'git@gitlab.example.org:od/backend.git'}], exists: false}
+        then: [{type: settings/checked, code: [{name: backend, path: ~/dev/od-portal/.arch-meeting/repos/backend,
+                cloned: true, depth: 1}]}]
+      - name: missing code without a repo address is named, the rest of the check goes on
+        given: []
+        when: {type: settings/check, code: [{name: legacy, path: ../legacy}], exists: false}
+        then: [{type: settings/check-failed, reason: 'code legacy: ../legacy does not exist and has no repo to clone'}]
+
+  - id: link-project
+    chapter: project
+    type: state-change
+    screen: board
+    command: meeting/link-project
+    route: 'arch-meeting serve WS --project PROJECT'
+    events: [meeting/project-linked]
+    gwt:
+      - name: the workspace names its project; the project's folders become the agent's read-only sources
+        given: [{type: settings/checked, project: ~/dev/od-portal, docs: [docs, plan], code: [.]}]
+        when: {type: meeting/link-project, project: ~/dev/od-portal}
+        then: [{type: meeting/project-linked, project: ~/dev/od-portal, written_to: board.yaml,
+                sources: [~/dev/od-portal/docs, ~/dev/od-portal/plan, ~/dev/od-portal]}]
+      - name: labelled document groups and plain folder names are both sources
+        given: [{type: settings/checked, docs: [{path: customer-requirements, label: Вимоги Замовника, priority: 1},
+                                                meetings]}]
+        when: {type: meeting/link-project, project: ~/dev/od}
+        then: [{type: meeting/project-linked, sources: [~/dev/od/customer-requirements, ~/dev/od/meetings, ~/dev/od]}]
+      - name: without --project the nearest parent folder with a settings file is the project
+        given: []
+        when: {type: meeting/link-project, workspace: ~/dev/od-portal/meetings/2026-12-04-daily}
+        then: [{type: meeting/project-linked, project: ~/dev/od-portal, found_by: parent folder}]
+      - name: without any project the board works as before, with --source folders only
+        given: []
+        when: {type: meeting/link-project, workspace: ~/meetings/arch, project: null}
+        then: []
+      - name: a folder without settings is refused with the command that creates them
+        given: []
+        when: {type: meeting/link-project, project: ~/dev/other}
+        then_error: 'not-found: no .arch-meeting-settings.yaml (arch-meeting setup ~/dev/other)'
+
+  - id: build-project-index
+    chapter: project
+    type: automation
+    read_model: project-files
+    command: index/build
+    route: 'arch-meeting index PROJECT'
+    events: [index/built, index/build-failed]
+    gwt:
+      - name: the first build summarises every document in one line and lists modules and open tickets
+        given: [{type: settings/checked, project: ~/dev/od-portal, docs: [docs, plan]}]
+        when: {type: index/build, cli: 'arch-meeting index ~/dev/od-portal', documents: 84, code_modules: 12,
+               open_tickets: 37}
+        then: [{type: index/built, project: ~/dev/od-portal, file: .arch-meeting/index.md, documents: 84,
+                summarised: 84, modules: 12, tickets: 37, size_kb: 22, model: haiku}]
+      - name: a second build summarises only the documents that changed
+        given: [{type: index/built, project: ~/dev/od-portal, documents: 84}]
+        when: {type: index/build, changed: [docs/tz.org, plan/estimate.org], added: [docs/new-api.md]}
+        then: [{type: index/built, documents: 85, summarised: 3, reused: 82}]
+      - name: a full build summarises the documents an earlier build left without a summary
+        given: [{type: index/built, project: ~/dev/od-portal, documents: 84, summarised: 0, summaries: false}]
+        when: {type: index/build, changed: []}
+        then: [{type: index/built, documents: 84, summarised: 84, reused: 0}]
+      - name: an index over the size limit keeps headings only for the oldest documents and says so
+        given: [{type: settings/checked, index: {max_kb: 30}}]
+        when: {type: index/build, documents: 400}
+        then: [{type: index/built, size_kb: 30, shortened: 220, note: '220 документів — лише назви й заголовки'}]
+      - name: a tracker that does not answer leaves the tickets out and the rest is built
+        given: [{type: settings/checked, tracker: {kind: youtrack, access: mcp}}]
+        when: {type: index/build, tracker: unreachable}
+        then: [{type: index/built, tickets: null, warning: 'трекер недоступний: тікети не увійшли'}]
+      - name: the index is git-ignored; it may hold ticket text
+        given: []
+        when: {type: index/build, cli: 'arch-meeting index ~/dev/od-portal'}
+        then: [{type: index/built, file: .arch-meeting/index.md, gitignore: .arch-meeting/.gitignore}]
+      - name: a clone made for the meetings is brought up to date before indexing; a checkout of the developer is not
+        given: [{type: settings/checked, code: [{name: backend, path: .arch-meeting/repos/backend, cloned: true},
+                                                {name: portal, path: ., cloned: false}]}]
+        when: {type: index/build}
+        then: [{type: index/built, updated: ['backend (git pull --ff-only)'], untouched: [portal]}]
+      - name: files the settings exclude are not read
+        given: [{type: settings/checked, index: {exclude: ['**/node_modules', '*.pdf']}}]
+        when: {type: index/build, files: [docs/a.org, docs/scan.pdf]}
+        then: [{type: index/built, documents: 1}]
+      - name: '** in an exclude pattern spans folders and nothing more'
+        given: [{type: settings/checked, index: {exclude: ['**/*.evidence/*', 'meetings/*.txt']}}]
+        when: {type: index/build, files: [meetings/a.org, meetings/call.evidence/shot.md, meetings/x/call.evidence/n.md,
+                                          meetings/call.txt, meetings/x/call.txt]}
+        then: [{type: index/built, documents: 2, indexed: [meetings/a.org, meetings/x/call.txt]}]
+      - name: each document group is a section of the index, the most authoritative first
+        given: [{type: settings/checked, docs: [meetings, {path: other-docs, label: Наші документи, priority: 3},
+                                                {path: customer-requirements, label: Вимоги Замовника, priority: 1}]}]
+        when: {type: index/build}
+        then: [{type: index/built, sections: [Вимоги Замовника, Наші документи, meetings]}]
+      - name: plain folder names keep working, one section per folder in the listed order
+        given: [{type: settings/checked, docs: [docs, plan]}]
+        when: {type: index/build}
+        then: [{type: index/built, sections: [docs, plan]}]
+      - name: over the size limit the lowest-priority groups are shortened first, the customer's requirements last
+        given: [{type: settings/checked, index: {max_kb: 8},
+                 docs: [{path: customer-requirements, label: Вимоги Замовника, priority: 1},
+                        {path: other-docs, label: Наші документи, priority: 3}]}]
+        when: {type: index/build, oldest: customer-requirements, newest: other-docs}
+        then: [{type: index/built, shortened_in: [Наші документи], kept_in_full: [Вимоги Замовника]}]
+
+  - id: show-project-status
+    chapter: project
+    type: state-view
+    screen: board
+    read_model: project-status
+    events: [meeting/project-linked, settings/checked, settings/check-failed, index/built, index/build-failed]
+    gt:
+      - name: the agent panel shows the project, the tracker and the age of the index
+        given:
+          - {type: meeting/project-linked, project: ~/dev/od-portal}
+          - {type: settings/checked, tracker: {kind: gitlab, access: cli}}
+          - {type: index/built, at: '2026-12-04 09:10', documents: 85, tickets: 37}
+        params: {now: '2026-12-04 12:00'}
+        then: {project: od-portal, tracker: 'GitLab (glab)', index: '85 документів, 37 тікетів, 2 год 50 хв тому',
+               buttons: [Оновити індекс]}
+      - name: an index older than a day is flagged
+        given: [{type: index/built, at: '2026-12-01 09:10'}]
+        params: {now: '2026-12-04 12:00'}
+        then: {index_warning: 'індексу 3 дні — варто оновити'}
+      - name: a failed settings check is shown with its reason
+        given: [{type: settings/check-failed, reason: 'glab: not authenticated (glab auth login)'}]
+        then: {tracker: 'помилка: glab: not authenticated (glab auth login)'}
+
+  # ── Attached session ───────────────────────────────────────────────────────────────────────────────────────────
+  - id: attach-session
+    chapter: attach
+    type: state-change
+    screen: mcp
+    command: session/attach
+    route: 'claude mcp add --transport http arch-meeting http://127.0.0.1:8790/mcp'
+    events: [session/attached]
+    gwt:
+      - name: an interactive session connects over MCP and takes over the inbox
+        given: [{type: agent/run-finished, run: 9}]
+        when: {type: session/attach, client: claude-code, name: oleksii-laptop}
+        then: [{type: session/attached, session: s-1, client: claude-code, headless: paused,
+                marker: .arch-meeting/attached.yaml}]
+      - name: attaching while a headless run works waits for the run to finish
+        given: [{type: agent/run-started, run: 10}]
+        when: {type: session/attach, client: codex}
+        then: [{type: session/attached, session: s-2, client: codex, headless: 'paused after run 10'}]
+      - name: a second session is refused while one is attached
+        given: [{type: session/attached, session: s-1}]
+        when: {type: session/attach, client: codex}
+        then_error: 'conflict: session s-1 (claude-code) is attached'
+      - name: a connection from another computer is refused
+        given: []
+        when: {type: session/attach, client: claude-code, from: 192.0.2.7}
+        then_error: forbidden
+
+  - id: take-inbox
+    chapter: attach
+    type: state-change
+    screen: mcp
+    command: inbox/take
+    events: [inbox/taken]
+    gwt:
+      - name: the session takes the new lines and requests, with the open tab and the meeting type
+        given:
+          - {type: session/attached, session: s-1}
+          - {type: transcript/lines-received, lines: [t-80, t-81]}
+          - {type: request/added, request: r-14, context: {tab: decisions}}
+        when: {type: inbox/take, session: s-1, tool: inbox_next}
+        then: [{type: inbox/taken, session: s-1, items: [t-80, t-81, r-14], meeting_type: feature}]
+      - name: with nothing new the call waits up to the given seconds, then returns empty
+        given: [{type: session/attached, session: s-1}]
+        when: {type: inbox/take, session: s-1, wait: 30, new_items: 0}
+        then: []
+      - name: the inbox is taken only by the attached session
+        given: [{type: session/attached, session: s-1}]
+        when: {type: inbox/take, session: s-9}
+        then_error: forbidden
+
+  - id: mark-handled
+    chapter: attach
+    type: state-change
+    screen: mcp
+    command: request/mark-handled
+    events: [request/handled]
+    gwt:
+      - name: the session marks a request handled after answering it
+        given:
+          - {type: inbox/taken, session: s-1, items: [r-14]}
+          - {type: advice/given, advice: a-22, answers: r-14, by: session s-1}
+        when: {type: request/mark-handled, request: r-14, session: s-1}
+        then: [{type: request/handled, request: r-14, by: session s-1}]
+      - name: a request that was not taken by the session is refused
+        given: [{type: request/added, request: r-15}]
+        when: {type: request/mark-handled, request: r-15, session: s-1}
+        then_error: not-found
+
+  - id: detach-session
+    chapter: attach
+    type: state-change
+    screen: board
+    command: session/detach
+    events: [session/detached]
+    gwt:
+      - name: the session detaches; requests it took and did not handle go back to the inbox
+        given:
+          - {type: session/attached, session: s-1}
+          - {type: inbox/taken, session: s-1, items: [t-80, r-14, r-16]}
+          - {type: request/handled, request: r-14}
+        when: {type: session/detach, session: s-1}
+        then: [{type: session/detached, session: s-1, back_in_inbox: [r-16], headless: resumed}]
+      - name: a session silent for 10 minutes is detached by the board
+        given: [{type: session/attached, session: s-1, last_call: '12:00'}]
+        when: {type: session/detach, at: '12:10', reason: silent}
+        then: [{type: session/detached, session: s-1, reason: no calls for 10 min}]
+      - name: the host detaches a session from the agent panel
+        given: [{type: session/attached, session: s-1}]
+        when: {type: session/detach, session: s-1, by: host}
+        then: [{type: session/detached, session: s-1, by: host, headless: resumed}]
+
+  - id: show-attached-session
+    chapter: attach
+    type: state-view
+    screen: board
+    read_model: attached-session
+    events: [session/attached, session/detached, inbox/taken, request/handled]
+    gt:
+      - name: the agent panel shows who has the inbox and when it last took items
+        given:
+          - {type: session/attached, session: s-1, client: claude-code, at: '12:00'}
+          - {type: inbox/taken, session: s-1, items: [t-80, r-14], at: '12:04'}
+        then: {agent: 'підключена сесія claude-code з 12:00, останній виклик 12:04', buttons: [Відключити]}
+      - name: with no session the headless runner is shown as before
+        given: []
+        then: {agent: headless}
+
+  # ── Agent: recovery and catch-up (review 2026-12-07, meeting feedback) ──────────────────────────────────────────
+  - id: renew-agent-session
+    chapter: agent
+    type: automation
+    read_model: agent-inbox
+    command: agent/renew-session
+    events: [agent/session-renewed]
+    gwt:
+      - name: a session that is too long is replaced by a new one that starts from a short state of the meeting
+        given:
+          - {type: agent/run-started, run: 84, session: s-old}
+          - {type: agent/run-failed, run: 84, reason: Prompt is too long}
+        when: {type: agent/renew-session, reason: Prompt is too long}
+        then: [{type: agent/session-renewed, old: s-old, new: next run,
+                carried: [instructions, index path, sections with item counts and last items, last 40 transcript lines],
+                panel: 'нова сесія агента: попередня переповнилась (12:39)'}]
+      - name: failing runs back off instead of retrying every few seconds
+        given:
+          - {type: agent/run-failed, run: 85, reason: No messages returned}
+          - {type: agent/run-failed, run: 86, reason: No messages returned}
+        when: {type: agent/renew-session, failures_in_a_row: 2}
+        then: [{type: agent/session-renewed, next_try_in: 30 s, backoff: [15 s, 30 s, 60 s, 120 s]}]
+      - name: after three renewals in a row without a good run the agent pauses and says why
+        given:
+          - {type: agent/session-renewed, renewals_in_a_row: 3}
+          - {type: agent/run-failed, reason: Prompt is too long}
+        when: {type: agent/renew-session}
+        then_error: 'paused: the agent fails even in a new session — see .arch-meeting/last-run.json'
+
+  - id: catch-up-transcript
+    chapter: agent
+    type: automation
+    read_model: agent-inbox
+    command: agent/catch-up
+    events: [agent/caught-up]
+    gwt:
+      - name: lines missed during an outage are processed in order once the agent works again
+        given:
+          - {type: agent/run-failed, run: 84, items: [t-90, '…', t-200]}
+          - {type: agent/session-renewed, new: s-2}
+        when: {type: agent/catch-up, chunk: 60}
+        then: [{type: agent/run-started, items: [t-90, '…', t-149], catch_up: true,
+                prompt_says: 'catch-up 09:00–21:30 of an earlier part of the meeting; add only what is missing'},
+               {type: agent/caught-up, until: t-200}]
+      - name: after a restart the lines written to transcript.md but never processed are caught up
+        given:
+          - {type: transcript/lines-received, lines: [t-1, '…', t-335]}
+          - {type: agent/run-finished, processed_until: t-120}
+        when: {type: agent/catch-up, restart: true}
+        then: [{type: agent/caught-up, from: t-121, until: t-335, cursor: .arch-meeting/agent.yaml processed_until}]
+      - name: with nothing missed there is no catch-up run
+        given: [{type: agent/run-finished, processed_until: t-335}]
+        when: {type: agent/catch-up, transcript_last: t-335}
+        then: []
+
+  # ── Meeting setup (review 2026-12-07) ──────────────────────────────────────────────────────────────────────────
+  - id: start-meeting
+    chapter: meeting-types
+    type: state-change
+    screen: terminal
+    command: meeting/start
+    route: 'arch-meeting start PROJECT --type generic'
+    events: [meeting/started, meeting/type-chosen, meeting/project-linked]
+    gwt:
+      - name: a meeting gets its own folder in the project, named by date and time
+        given: [{type: settings/checked, project: ~/dev/od}]
+        when: {type: meeting/start, cli: 'arch-meeting start ~/dev/od --type generic', at: '2026-12-07 12:30'}
+        then: [{type: meeting/started, workspace: ~/dev/od/meetings/2026-12-07_12.30.arch-meeting},
+               {type: meeting/type-chosen, meeting_type: generic},
+               {type: meeting/project-linked, project: ~/dev/od}]
+      - name: the folder pattern can be set in the project settings
+        given: [{type: settings/checked, workspace: 'meetings/{date}_{time}.arch-meeting'}]
+        when: {type: meeting/start, at: '2026-12-08 10:00'}
+        then: [{type: meeting/started, workspace: ~/dev/od/meetings/2026-12-08_10.00.arch-meeting}]
+      - name: serving the project folder itself is refused with the command that starts a meeting
+        given: [{type: settings/checked, project: ~/dev/od}]
+        when: {type: meeting/start, cli: 'arch-meeting serve ~/dev/od', workspace_is_project: true}
+        then_error: 'conflict: ~/dev/od is the project, not a meeting folder (arch-meeting start ~/dev/od)'
+
+  - id: set-participants
+    chapter: meeting-types
+    type: state-change
+    screen: board
+    command: meeting/set-participants
+    route: 'arch-meeting start PROJECT --with "Олексій Коваль:us" --with "Яніна:partner"'
+    events: [meeting/participants-set]
+    gwt:
+      - name: the people on the call are listed with their side
+        given: [{type: meeting/started, workspace: meetings/2026-12-07_12.30.arch-meeting}]
+        when: {type: meeting/set-participants,
+               participants: [{name: Олексій Коваль, side: us}, {name: Яніна, side: partner}, {name: Сергій Босак, side: us}]}
+        then: [{type: meeting/participants-set, written_to: board.yaml, customer_present: false}]
+      - name: the agent takes owners from the list and never reads "Them" as the customer
+        given:
+          - {type: meeting/participants-set, participants: [{name: Яніна, side: partner}], customer_present: false}
+          - {type: transcript/lines-received, lines: [{speaker: Them, text: 'Ми надішлемо таблицю до середи.'}]}
+        when: {type: section/add-item, section: action-items, owner: Замовник}
+        then_error: 'invalid: Замовник is not on the call; owner must be a participant or «?»'
+      - name: a meeting without a list keeps owners as said and marks the side unknown
+        given: []
+        when: {type: meeting/set-participants, participants: []}
+        then: [{type: meeting/participants-set, participants: [],
+                prompt_says: 'participants unknown: Them is the other side of the call, not necessarily the customer'}]
+      - name: a side outside us, partner and customer is refused
+        given: []
+        when: {type: meeting/set-participants, participants: [{name: X, side: vendor}]}
+        then_error: 'invalid: side must be us, partner or customer'
+
+  # ── Meeting notes (review 2026-12-07) ──────────────────────────────────────────────────────────────────────────
+  - id: summarise-meeting
+    chapter: decisions
+    type: state-change
+    screen: board
+    command: meeting/summarise
+    route: 'arch-meeting summary WS'
+    events: [meeting/notes-written, meeting/notes-failed]
+    gwt:
+      - name: after the meeting the notes are written from the whole transcript into the project's meetings folder
+        given:
+          - {type: meeting/started, workspace: meetings/2026-12-07_12.30.arch-meeting}
+          - {type: transcript/lines-received, lines: 335, from: '00:00', until: '45:31'}
+          - {type: section/item-added, section: action-items, items: 16}
+          - {type: meeting/participants-set, participants: 6}
+        when: {type: meeting/summarise, cli: 'arch-meeting summary meetings/2026-12-07_12.30.arch-meeting'}
+        then: [{type: meeting/notes-written, file: meetings/2026-12-07_12.30.org,
+                sections: [Метадані, Ключові висновки (TL;DR), План тем, Транскрипт за темами, Рішення, Доручення,
+                           Відкриті питання], run: separate session, owners_from: participants}]
+      - name: the notes run in their own session, not the meeting's, so a long meeting does not overflow it
+        given: [{type: agent/session-renewed, renewals: 2}]
+        when: {type: meeting/summarise, transcript_kb: 140}
+        then: [{type: meeting/notes-written, chunks: 3, merged: true}]
+      - name: writing the notes again keeps the earlier file
+        given: [{type: meeting/notes-written, file: meetings/2026-12-07_12.30.org}]
+        when: {type: meeting/summarise}
+        then: [{type: meeting/notes-written, file: meetings/2026-12-07_12.30-2.org}]
+      - name: a meeting without a transcript has nothing to summarise
+        given: []
+        when: {type: meeting/summarise, transcript_lines: 0}
+        then_error: 'not-found: transcript.md is empty'
+
+  # ── Agent and listening as processes (review 2026-12-09) ───────────────────────────────────────────────────────
+  - id: start-agent-process
+    chapter: processes
+    type: state-change
+    screen: board
+    command: agent/start
+    route: 'arch-meeting agent WS --start; panel: «Запустити агента»; serve starts it unless --no-agent'
+    events: [agent/process-started]
+    gwt:
+      - name: the host starts the agent as its own process
+        given: []
+        when: {type: agent/start, by: host}
+        then: [{type: agent/process-started, pid: 41190, pid_file: .arch-meeting/agent.pid,
+                status_file: .arch-meeting/agent.status.json, log: .arch-meeting/agent.log}]
+      - name: serve starts the agent when none runs, and leaves a running one alone
+        given: [{type: agent/process-started, pid: 41190}]
+        when: {type: agent/start, by: serve}
+        then: []
+      - name: an agent started after a pause catches up on what was heard meanwhile
+        given:
+          - {type: agent/run-finished, run: 12, processed_until: t-180}
+          - {type: transcript/lines-received, last_line: 260, file: transcript.md}
+        when: {type: agent/start, by: host}
+        then: [{type: agent/process-started, pid: 41301, catch_up: {from: t-181, until: t-260}}]
+      - name: a second agent for the same workspace is refused
+        given: [{type: agent/process-started, pid: 41190}]
+        when: {type: agent/start, by: host}
+        then_error: 'conflict: the agent already runs (pid 41190)'
+      - name: a stale pid file does not block the start
+        given: [{type: agent/process-started, pid: 41190}]
+        when: {type: agent/start, by: host, pid_alive: false}
+        then: [{type: agent/process-started, pid: 41302, replaced_stale: 41190}]
+      - name: without Claude Code the agent is not started and the panel says what is missing
+        given: []
+        when: {type: agent/start, by: host, claude: missing}
+        then_error: Claude Code (claude) not found
+      - name: the agent is started only from this computer
+        given: []
+        when: {type: agent/start, by: host, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: stop-agent-process
+    chapter: processes
+    type: state-change
+    screen: board
+    command: agent/stop
+    route: 'arch-meeting agent WS --stop; panel: «Зупинити агента»'
+    events: [agent/process-stopped]
+    gwt:
+      - name: the host stops the agent; listening goes on and lines wait in transcript.md
+        given:
+          - {type: agent/process-started, pid: 41190}
+          - {type: listening/started, pid: 41207}
+        when: {type: agent/stop}
+        then: [{type: agent/process-stopped, pid: 41190, listening: still running}]
+      - name: a run in progress is stopped and its items go back to the inbox
+        given:
+          - {type: agent/process-started, pid: 41190}
+          - {type: agent/run-started, run: 14, items: [r-21, t-190]}
+        when: {type: agent/stop}
+        then: [{type: agent/run-failed, run: 14, reason: the agent was stopped, back_in_inbox: [r-21, t-190]},
+               {type: agent/process-stopped, pid: 41190}]
+      - name: stopping the board does not stop the agent
+        given: [{type: agent/process-started, pid: 41190}]
+        when: {type: agent/stop, by: board shutdown}
+        then: []
+      - name: stopping when no agent runs is refused
+        given: []
+        when: {type: agent/stop}
+        then_error: not-found
+
+  - id: pause-agent
+    chapter: processes
+    type: state-change
+    screen: board
+    command: agent/set-paused
+    route: 'panel: «Пауза» / «Увімкнути»; arch-meeting agent WS --pause | --resume'
+    events: [agent/paused, agent/resumed]
+    gwt:
+      - name: the host pauses the agent; the process stays and starts no runs, items wait
+        given: [{type: agent/process-started, pid: 41190}]
+        when: {type: agent/set-paused, paused: true}
+        then: [{type: agent/paused, written_to: .arch-meeting/agent.yaml, process: still running}]
+      - name: a run in progress finishes; the pause applies to the next one
+        given:
+          - {type: agent/process-started, pid: 41190}
+          - {type: agent/run-started, run: 16, items: [r-24]}
+        when: {type: agent/set-paused, paused: true}
+        then: [{type: agent/paused, current_run: 'run 16 finishes'}]
+      - name: the host resumes; the lines and requests that waited go to the next run
+        given:
+          - {type: agent/paused}
+          - {type: request/added, request: r-25}
+          - {type: transcript/lines-received, last_line: 230, file: transcript.md}
+        when: {type: agent/set-paused, paused: false}
+        then: [{type: agent/resumed}, {type: agent/run-started, items: [r-25, t-221, '…', t-230]}]
+      - name: the pause holds when the agent process is restarted
+        given: [{type: agent/paused}]
+        when: {type: agent/set-paused, restart: agent process}
+        then: []
+      - name: pausing an agent that is already paused is refused
+        given: [{type: agent/paused}]
+        when: {type: agent/set-paused, paused: true}
+        then_error: 'conflict: the agent is paused already'
+
+  - id: show-agent-process
+    chapter: processes
+    type: state-view
+    screen: board
+    read_model: agent-process
+    events: [agent/process-started, agent/process-stopped, agent/paused, agent/resumed, agent/run-started,
+             agent/run-finished, agent/run-failed, transcript/lines-received, request/added]
+    gt:
+      - name: the panel shows the running agent, its last run and what waits for it
+        given:
+          - {type: agent/process-started, pid: 41190, at: '14:00'}
+          - {type: agent/run-finished, run: 13, at: '14:21'}
+          - {type: request/added, request: r-22}
+        then: {agent: 'працює з 14:00 · останній запуск 14:21', waiting: {requests: 1, lines: 0},
+               buttons: [Пауза, Зупинити агента]}
+      - name: a paused agent is shown with what waits and a button to resume
+        given:
+          - {type: agent/process-started, pid: 41190, at: '14:00'}
+          - {type: agent/paused}
+          - {type: request/added, request: r-26}
+        then: {agent: 'на паузі', waiting: {requests: 1, lines: 0}, buttons: [Увімкнути, Зупинити агента]}
+      - name: with the agent stopped the panel counts the lines and requests that wait
+        given:
+          - {type: agent/process-stopped, pid: 41190}
+          - {type: transcript/lines-received, last_line: 220, file: transcript.md}
+          - {type: request/added, request: r-23}
+        then: {agent: 'агент не запущено', waiting: {requests: 1, lines: 40}, buttons: [Запустити агента]}
+      - name: a board started while the agent runs finds it by the pid file and shows its state file
+        given: [{type: agent/process-started, pid: 41190, at: '14:00'}]
+        params: {board: restarted at 14:30, status_file: {state: running, run: 15}}
+        then: {agent: 'працює з 14:00 · запуск 15 триває', pid: 41190}
+      - name: an agent process that died is shown as stopped, with the last line of its log
+        given: [{type: agent/process-started, pid: 41190}]
+        params: {pid_alive: false, log_tail: 'Traceback … KeyError: session'}
+        then: {agent: 'агент зупинився: KeyError: session', buttons: [Запустити агента]}

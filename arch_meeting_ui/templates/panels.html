@@ -1,6 +1,6 @@
-{% from "_figure.html" import figure %}
+{% from "_figure.html" import figure %}{% from "_section.html" import section_items %}
 <main id="panels" class="panels" data-class:compare="$cmp">
-  {% if not variants %}<p class="empty">У робочій папці ще немає варіантів (variants/&lt;id&gt;/variant.yaml).</p>{% endif %}
+  {% if not variants and not sections %}<p class="empty">У робочій папці ще немає варіантів (variants/&lt;id&gt;/variant.yaml).</p>{% endif %}
   {% for v in variants %}
   <section id="v-{{ v.id }}" class="variant kind-{{ v.kind }} st-{{ v.status }}"
            data-show="$cmp ? ($left == '{{ v.id }}' || $right == '{{ v.id }}') : $tab == '{{ v.id }}'"
@@ -30,6 +30,12 @@
       {% if v.questions %}<div class="box qs"><h3>Питання до обговорення</h3><ol>{% for x in v.questions %}<li>{{ x }}</li>{% endfor %}</ol></div>{% endif %}
     </div>
     {% if v.sources %}<details class="sources"><summary>Джерела ({{ v.sources|length }})</summary><ul>{% for s in v.sources %}<li><code>{{ s }}</code></li>{% endfor %}</ul></details>{% endif %}
+  </section>
+  {% endfor %}
+  {% for sec in sections %}
+  <section id="v-{{ sec.id }}" class="variant section" data-show="!$cmp && $tab == '{{ sec.id }}'">
+    <header class="vhead"><h1>{{ sec.title }}{% if sec.extra %} <span class="muted small">(з попереднього типу зустрічі)</span>{% endif %}</h1></header>
+    {{ section_items(sec, board=True) }}
   </section>
   {% endfor %}
 </main>

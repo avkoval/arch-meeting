@@ -1,6 +1,11 @@
 # arch-meeting
 
-A live board for architecture discussions with a customer. Each architecture **variant** gets its own tab: AS-IS, TO-BE
+**New here? Start with [GUIDE.md](GUIDE.md)** — project setup, index, connecting code, running a meeting.
+
+A live board for meetings with a customer or the team: architecture discussions, general meetings, dailies, feature
+discussions, demos, estimations and incident reviews. The meeting type picks the board's sections and the agent's
+instructions; the agent knows the project (documents, code, open tickets) from a short index and flags where what is
+said contradicts them. For architecture discussions: Each architecture **variant** gets its own tab: AS-IS, TO-BE
 per the requirements, our proposal, and alternatives. Diagrams in PlantUML, D2, Graphviz or draw.io are rendered locally
 (the `diagrams.py` from [em-browser](https://github.com/avkoval/em-browser)). During the meeting, an AI agent
 ([Claude Code](https://claude.com/claude-code) headless) follows the conversation through
@@ -20,8 +25,8 @@ uv tool install --editable .
 The tools needed on `PATH`:
 
 - `plantuml`, `d2`, `dot` (Graphviz), `drawio` — diagram renderers, as for em-browser;
-- `claude` — [Claude Code](https://claude.com/claude-code), for the agent (`--no-agent` starts the board with the agent
-  paused);
+- `claude` — [Claude Code](https://claude.com/claude-code), for the agent (`--no-agent` starts the board without
+  starting the agent process);
 - `voice-to-clip` — for following a live meeting (typed requests and `arch-meeting hear` work without it).
 
 The board's interface and the agent's quick requests are in Ukrainian.
@@ -29,11 +34,16 @@ The board's interface and the agent's quick requests are in Ukrainian.
 ## Use
 
 ```sh
+arch-meeting setup ~/dev/project [--agent]  # draft .arch-meeting-settings.yaml for a project (once)
+arch-meeting setup ~/dev/project --check [--clone]   # prove folders and tracker; clone code missing here
+arch-meeting index ~/dev/project            # PROJECT/.arch-meeting/index.md, given to every agent run
 arch-meeting init  ~/meetings/arch          # empty workspace (if there is none yet)
+arch-meeting init  WS --type daily --project ~/dev/project   # types: architecture generic daily feature demo estimate incident
 arch-meeting check ~/meetings/arch          # render every diagram, list the errors
 arch-meeting serve ~/meetings/arch --open   # http://127.0.0.1:8790/
 arch-meeting serve WS --model opus                   # agent model (default sonnet, or ARCH_MEETING_MODEL)
 arch-meeting serve WS --source ~/docs/project --source ~/other/docs   # read-only folders for the agent
+arch-meeting serve WS --project ~/dev/project       # default: board.yaml `project`, else the nearest parent with settings
 arch-meeting ask WS "запропонуй варіант без брокера" --tab proposal  # request from the terminal
 arch-meeting export WS -o review.html                # one static HTML page for the customer (see below)
 arch-meeting export WS --skip as-is-live --include-rejected --sources
@@ -60,28 +70,52 @@ On the page:
   pdf-view: `W` fit width, `H` fit height, `P` whole diagram, `2`/`3` ×2/×3, `+`/`-` zoom. Arrows and PageUp/PageDown
   scroll, Esc closes, the mouse drags.
 - **Статус** of a variant (чернетка / обговорено / обрано / відхилено) is written to its `variant.yaml`.
-- **Слухати поточний запис** follows the meeting that voice-to-clip is already recording. **Записувати і слухати**
-  starts `voice-to-clip --meeting` itself. The new lines go to the agent in batches: after 12 s of silence or after 10
-  lines (**Авто**), or right away with **Обробити розмову зараз**.
+- **Three processes.** The board (`serve`), the agent and listening run apart and talk only through the workspace
+  files: listening appends to `transcript.md`, the board appends typed requests to `requests.jsonl`, the agent reads both
+  from where it stopped (`processed_until` in `.arch-meeting/agent.yaml`). Restarting the board stops neither the agent
+  nor listening; a new board finds them by their pid files in `.arch-meeting/`. `serve` starts the agent when none runs.
+- **Слухати поточний запис** (`arch-meeting listen WS --attach`) follows the recording voice-to-clip already makes — from
+  the line this workspace stopped at, or from the first line of a recording new to it. **Записувати і слухати**
+  (`--record`) starts a new `voice-to-clip --meeting` recording. **Не слухати** (`--stop`) leaves the recording running;
+  **Зупинити запис** (`--stop --stop-recording`) ends it too. `arch-meeting listen WS --status` shows the state.
+- **The agent** works with or without listening: without it, it answers the typed requests only. **Запустити агента** /
+  **Зупинити агента** (`arch-meeting agent WS --start | --stop`) start and stop its process; a run in progress is
+  stopped and its items stay in the inbox. **Пауза** (`--pause` / `--resume`) keeps the process but starts no runs; the
+  pause holds across a restart. An agent started later catches up on the lines heard meanwhile. Logs:
+  `.arch-meeting/agent.log`, `.arch-meeting/listen.log`.
+- New lines go to the agent in batches: after a pause in the talk or after a number of lines (**Авто**), or right away
+  with **Обробити розмову зараз**. The pause (1–60 s, default 12) and the line count (1–30, default 10) are set under the
+  agent's buttons and kept in `.arch-meeting/agent.yaml`.
+- **☰ Агент** or the `A` key (outside text fields) hides and shows the agent panel, e.g. before sharing the screen. The
+  browser remembers the choice, so a reload keeps the panel hidden.
+- Several followers can read one recording: `voice-to-clip meeting tail --since N` only reads, and each board keeps its
+  own cursor in `.arch-meeting/listen.yaml`. Two boards on different ports (`--port`) can follow the same call.
 - **Запит агенту** (Ctrl+Enter) takes the open tab, or both compared variants, as context. The quick buttons insert
   typical requests.
 - **When the customer explains their architecture**, the agent draws it as they talk into the `as-is-live` tab
   (AS-IS — зі слів Замовника): each fact goes into `changes` with its transcript time, unclear parts are drawn dashed
   with «?» and added to the questions. `arch-meeting hear "[10:02] Them: …"` feeds lines by hand (a test, or the
   fallback when voice-to-clip fails).
-- The agent keeps one Claude session for the whole server run, so it remembers the meeting. **Нова сесія** resets it.
+- The agent keeps one Claude session for the meeting (in `.arch-meeting/agent.yaml`), so it remembers what was said.
+  **Нова сесія** resets it.
 
-The agent's instructions and the workspace format are in [AGENTS.md](AGENTS.md). The service files are in
+- **Your own session instead of the headless agent:** `claude mcp add --transport http arch-meeting
+  http://127.0.0.1:8790/mcp`, then ask Claude Code to follow the board (`inbox_next` → act → `mark_handled`). While it is
+  attached the headless agent waits; **Відключити** in the panel gives the inbox back. Details in [GUIDE.md](GUIDE.md).
+
+The agent's instructions are in [AGENTS.md](AGENTS.md) (common) and [agents/](agents/) (one file per meeting type). The service files are in
 `WS/.arch-meeting/`: `last-prompt.txt` and `last-run.json` hold the last run, for diagnostics.
 
 ## Workspace
 
 ```
-board.yaml                    # title, subtitle, order: [ids]
+board.yaml                    # title, subtitle, type, project, order: [ids]
+sections/<id>.yaml            # board sections of the meeting type, oldest first
 advice.yaml                   # advice, newest first
 variants/<id>/variant.yaml    # title, kind (as-is|to-be|proposal|alternative), status, summary, changes, pros, cons, questions, sources
 variants/<id>/NN-*.puml|.d2|.dot|.drawio   # diagrams; the first line is a "title: …" comment
-transcript.md requests.jsonl log.jsonl    # written by the board
+transcript.md                 # written by the listening process
+requests.jsonl log.jsonl      # written by the board
 ```
 
 You can edit the files by hand (Emacs) during the meeting; the page updates by itself.

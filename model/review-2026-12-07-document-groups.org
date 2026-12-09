@@ -1,0 +1,79 @@
+#+TITLE: Event model review — arch-meeting: labelled document groups in the project index
+#+DATE: 2026-12-07
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]] (no new slices; new scenarios in =check-project-settings=, =link-project=,
+=build-project-index=). Requested 2026-12-07 by a project session on Oleksii's behalf, after that project's repository
+was reorganised into customer requirements, architecture, our documents and partner material.
+
+Implemented and tested in the same round at that request; this note is for Oleksii to accept or change.
+
+* What changes, in one paragraph
+
+=docs= in =.arch-meeting-settings.yaml= may list labelled groups — ={path, label, priority}= — next to plain folder
+names. The index gets one section per group, most authoritative first (priority 1), so the agent can tell the
+customer's requirements from our proposals and from a partner's internal notes. When the index is over =index.max_kb=,
+the lowest-priority groups are shortened first (oldest document first within a group); the customer's requirements
+are shortened last. =setup --check= checks each group's fields and names an exclude pattern that leaves nothing to
+index. Fixes a bug: a pattern starting with =**/= matched its last segment against every folder, so
+='**/*.evidence/*'= excluded everything.
+
+Sketch:
+#+begin_src yaml
+docs:
+  - {path: customer-requirements, label: "Вимоги Замовника", priority: 1}
+  - {path: architecture,          label: "Архітектура",       priority: 2}
+  - {path: other-docs,            label: "Наші документи",    priority: 3}
+  - {path: partner-internal,      label: "Партнер, внутрішнє", priority: 4}
+  - meetings                       # plain name: label = folder name, after every labelled group
+#+end_src
+
+* Decisions built into the model — approve or change
+
+Each decision is a heading with a state: =TODO= (not reviewed), =COMMENTED= (feedback given, needs another pass),
+=ACCEPTED=, =REJECTED=. Feedback goes as text under the heading.
+
+** TODO D1 A plain folder name is a group after every labelled one, in the listed order
+=meetings= is ={path: meetings, label: meetings, priority: <after the largest given priority>}=; several plain names
+keep the order they are listed in. A list of plain names only gives one section per folder (it used to be one
+"Documents" section).
+
+** TODO D2 Groups with the same label share one section
+Two folders labelled «Наші документи» appear as one section, at the higher of their priorities.
+
+** TODO D3 Shortening: lowest priority first, oldest first within a group
+Priority wins over age: an old customer requirement is kept in full while a new note of ours is cut to title and
+headings. Priority ties fall back to age.
+
+** TODO D4 Exclude patterns follow gitignore-like globbing
+=*= and =?= stay inside one folder name, =**= spans any number of folders (also none), a pattern without =/= matches
+the file or folder name anywhere. A pattern that leaves no document of the configured folders is a check failure, not
+only a warning, because an empty index silently removes the agent's knowledge of the project.
+
+** TODO D5 The index goes into the session once, not into every run
+Found while indexing a real project (304 documents, 67 KB): runs resume one Claude session, so pasting the index into every run
+piled up a copy per run. Now the first run of a session gets the full index; later runs get its path with "unchanged
+since you read it", until the index is rebuilt (its file changes) or the session is reset. New scenario in
+=run-agent-batch=.
+
+** TODO D6 MCP ticket listing names the exact call
+=setup --check= and =index= list open tickets through a small headless run. Left to choose its own call, a Haiku run
+sometimes failed to load the deferred YouTrack tool and answered =[]=. Now the run is told the exact call per tracker
+kind (YouTrack: =search_issues project=KEY query='#Unresolved'=), runs on Sonnet, and is retried once; an empty or
+refused answer is a check failure, not "0 tickets".
+
+* Open questions
+
+1. [@1]  Should the agent instructions (AGENTS.md) say how to weigh the groups — e.g. "when our documents contradict
+   the customer's requirements, raise a gap and treat the requirement as binding"? Not part of this round.
+2. [@2]  When titles alone exceed =max_kb= (the real project: 304 documents → 67 KB with every document shortened), should the
+   lowest-priority groups be left out of the index entirely (a line "N documents in <folder>, not listed") so the top
+   groups keep their summaries? Today every group ends up as titles only.
+
+* Review checklist
+
+- [ ] check-project-settings (new: labelled groups checked, exclude that leaves nothing)
+- [ ] link-project (new: labelled and plain docs as sources)
+- [ ] build-project-index (new: globstar, sections by priority, plain names, shortening order)
+- [ ] run-agent-batch (new: index once per session)

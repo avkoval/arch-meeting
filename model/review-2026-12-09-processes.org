@@ -1,0 +1,128 @@
+#+TITLE: Event model review — arch-meeting: the agent and listening as separate processes
+#+DATE: 2026-12-09
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]] (46 slices; 4 new in the chapter =processes=: =start-agent-process=,
+=stop-agent-process=, =pause-agent=, =show-agent-process=; rewritten: =start-listening=, =stop-listening=, =show-listening-status=; new
+scenarios in =follow-transcript=, =run-agent-batch=; a marker file in =attach-session=).
+
+Source: a project session on 2026-12-09 — "зробити як в em-browser: окремо запуск агента, який може просто читати
+повідомлення з WebUI, і окремо слухання; агент може під'єднатися до поточної транскрипції, якщо вона є, або запустити
+транскрипцію з нуля, або не слухати взагалі". Reference: [[file:~/dev/em-browser/agent_runner.py]] (pid, status and log
+files, =start_new_session=) and [[file:~/dev/em-browser/voice.py]] (the follower writes notes, never calls the agent).
+
+*Nothing here is implemented.* Oleksii decides.
+
+Approved 2026-12-09
+
+Approved 2026-12-09
+
+* What changes, in one paragraph
+
+Today the agent (=Agent=) and the listener (=Listener=) are threads inside =arch-meeting serve=
+([[file:../arch_meeting.py::717][arch_meeting.py:L717]]); the listener hands lines to the agent directly, and a restart
+of the board stops both. After the change there are three processes, each started and stopped on its own: the board
+(=serve=), the agent (=arch-meeting agent WS --start=) and listening (=arch-meeting listen WS --attach | --record=). They
+talk only through the workspace files: listening appends to =transcript.md=, the board appends to =requests.jsonl=, the
+agent reads both after its cursor (=processed_until=, review 2026-12-07 D3). The panel buttons call the same start and
+stop code as the CLI.
+
+#+begin_example
+  voice-to-clip ──tail──▶ listen process ──append──▶ transcript.md ─┐
+                                                                    ├──▶ agent process ──▶ variants/, sections/, advice.yaml
+  board (serve) ──────────────append──────────────▶ requests.jsonl ─┘                          │
+       ▲                                                                                       │
+       └──────────── watches files; reads .arch-meeting/{agent,listen}.pid and agent.status.json ◀┘
+#+end_example
+
+* Decisions built into the model — approve or change
+
+Each decision is a heading with a state: =TODO= (not reviewed), =COMMENTED= (feedback given, needs another pass),
+=ACCEPTED=, =REJECTED=. Feedback goes as text under the heading.
+
+** ACCEPTED D1 Three processes; the files of the workspace are the only channel between them
+The listening process never calls the agent; the board never runs Claude. A request typed on the board is a line in
+=requests.jsonl=, a heard line is a line in =transcript.md=. The agent process reads them after =processed_until= in
+=.arch-meeting/agent.yaml= (=run-agent-batch=, two new scenarios; =follow-transcript=, "writes to transcript.md and
+nowhere else").
+
+** ACCEPTED D2 The agent works without listening
+=arch-meeting agent WS --start= (or «Запустити агента» on the panel) starts the headless runner alone. With no
+listening process it answers only the requests from the board. Started later, it catches up on the lines heard while it
+was stopped, by the D3 rules of the 2026-12-07 review (=start-agent-process=, =run-agent-batch=).
+
+** ACCEPTED D3 Listening has two ways to start: attach to the running recording, or record from scratch
+- =--attach= («Слухати поточний запис»): follow the voice-to-clip recording that already runs — from the line where this
+  workspace stopped, or from its first line when the recording is new to the workspace. Without a recording: an error
+  that names =--record=.
+- =--record= («Записувати і слухати»): start a new voice-to-clip recording and follow it from its first line. While a
+  recording runs: refused, with =--attach= suggested.
+- =--stop= («Не слухати») stops following and leaves the recording; =--stop --stop-recording= («Зупинити запис») ends
+  it too. Stopping listening never stops the agent (=start-listening=, =stop-listening=).
+
+** ACCEPTED D4 Processes outlive the board; the board finds them by their pid files
+Each process keeps =.arch-meeting/<agent|listen>.pid=, the agent also =agent.status.json= (state, current run, last
+error) and both a log (=agent.log=, =listen.log=). A restarted board reads them and shows the same state. A pid file of a
+dead process does not block a new start; the panel shows "зупинився" with the last line of the log
+(=show-agent-process=, =show-listening-status=). One agent and one listening process per workspace; a second start is
+refused with the pid of the running one.
+
+** ACCEPTED D5 serve starts the agent when none runs; stopping serve stops nothing
+=arch-meeting serve WS= keeps today's behaviour, the agent starts with the board, but as a separate process, and only
+when none runs. =--no-agent= skips it. =Ctrl-C= on serve leaves the agent and listening running; they are stopped from
+the panel or the CLI (=start-agent-process=, =stop-agent-process=).
+
+** ACCEPTED D6 Stopping the agent in the middle of a run puts the run's items back in the inbox
+The current =claude -p= is killed (process group), the run is logged as failed with "the agent was stopped", and its
+requests and lines are taken again by the next run (=stop-agent-process=).
+
+** ACCEPTED D7 An attached MCP session pauses the agent process through a marker file
+The MCP endpoint stays in the board. When a session attaches, the board writes =.arch-meeting/attached.yaml=; the agent
+process reads it before each run and starts none while it exists (=attach-session=; the existing scenario "while a
+session is attached the headless runner does not start" keeps its meaning).
+
+* Open questions
+
+1. [@1]  D5: should =serve= start the agent by default, as today, or should the agent start only on request (button or DECIDED: fine
+   =--agent=), as in em-browser =review --agent=? The model has "serve starts it unless =--no-agent=".
+2. [@2]  =--attach= to a recording new to the workspace: from its first line (the agent catches up the whole meeting so DECIDED: confirmed
+   far) or from now? The model has "from the first line"; the alternative is a flag =--from-now=.
+3. [@3]  «Пауза» on the panel today stops runs but keeps the agent alive. Keep a pause next to «Зупинити агента», or DECIDED: keep
+   is stopping the process enough?
+4. [@4]  The panel's "heard" list (last 8 lines) now comes from =transcript.md= instead of the listener's memory — fine, DECIDED: ok lets write
+   or should the listening process also write its status (=listen.status.json=) as the agent does?
+
+* Changes after the review (2026-12-09)
+
+The answers to the open questions are folded into the model:
+
+- Question 3 (keep «Пауза»): new slice =pause-agent= — the agent process stays alive and starts no runs; the pause is
+  kept in =agent.yaml=, holds across a restart of the agent process, and a run in progress finishes first.
+  =show-agent-process= shows «на паузі» with «Увімкнути».
+- Question 4 (write a status for listening): the listening process writes =.arch-meeting/listen.status.json= (state,
+  mode, since, cursor, the last 8 lines, last error); =follow-transcript= and =show-listening-status= use it.
+
+* Completeness check
+
+- Panel fields: agent state, since, last run, current run, waiting requests and lines — from =agent.pid=,
+  =agent.status.json=, =requests.jsonl= (not handled) and =transcript.md= (after =processed_until=). Listening: mode,
+  since, last line — from =listen.pid=, =listen.yaml= (cursor, recording folder, mode) and the tail of =transcript.md=.
+- "Since 14:00" of a process needs the start time: added to the pid file (=at=).
+- "зупинився: <reason>" needs the last log line: =agent.log=, =listen.log=.
+- Gap: =listen.yaml= has no =mode= today; it gets one.
+- Gap: the =hear= route of the board ([[file:../arch_meeting.py::953][arch_meeting.py:L953]]) already appends to
+  =transcript.md=; after the change it must not call the agent directly either.
+
+* Review checklist
+
+- [ ] start-agent-process (new)
+- [ ] stop-agent-process (new)
+- [ ] pause-agent (new, after the review)
+- [ ] show-agent-process (new)
+- [ ] start-listening (rewritten: attach / record)
+- [ ] stop-listening (rewritten: recording kept or stopped; the agent goes on)
+- [ ] show-listening-status (rewritten: found by the pid file after a restart; a dead process)
+- [ ] follow-transcript (new: lines only to transcript.md; goes on while the board restarts)
+- [ ] run-agent-batch (new: without listening; lines from transcript.md after processed_until)
+- [ ] attach-session (marker file for the agent process)

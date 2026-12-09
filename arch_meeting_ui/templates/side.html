@@ -2,7 +2,8 @@
   <section class="card">
     <h2>Слухати зустріч</h2>
     {% if not listen.available %}<p class="err">voice-to-clip не знайдено на PATH</p>{% endif %}
-    <p class="muted">Стан: <b>{{ listen.status }}</b>{% if listen.on %} · рядок {{ listen.cursor }}{% endif %}</p>
+    <p class="muted">Стан: <b>{{ listen.listening }}</b>{% if listen.on and listen.cursor %} · рядок {{ listen.cursor }}{% endif %}</p>
+    {% if listen.error %}<p class="err">{{ listen.error }}</p>{% endif %}
     <div class="row">
       {% if listen.on %}
       <button class="btn" data-on:click="@post('/control/unlisten')">Не слухати</button>
@@ -20,7 +21,7 @@
   <section class="card">
     <h2>Запит агенту</h2>
     <form data-on:submit__prevent="@post('/ask')">
-      <textarea rows="3" data-bind:ask placeholder="Напр.: запропонуй варіант без окремого API Gateway; чим відрізняється від ТЗ?"
+      <textarea rows="3" data-bind:ask placeholder="{% if meeting_type == 'architecture' %}Напр.: запропонуй варіант без окремого API Gateway; чим відрізняється від ТЗ?{% else %}Напр.: чи підтримує поточний код експорт у CSV? що кажуть тікети про цю функцію?{% endif %}"
                 data-on:keydown="evt.ctrlKey && evt.key == 'Enter' && (evt.preventDefault(), el.form.requestSubmit())"></textarea>
       <div class="row">
         <button class="btn primary" type="submit">Надіслати (Ctrl+Enter)</button>
@@ -28,32 +29,60 @@
       </div>
     </form>
     <div class="presets">
+      {% if meeting_type == 'architecture' %}
       <button class="chip" data-on:click="$ask = 'Запропонуй новий варіант на основі відкритої вкладки з урахуванням того, що щойно обговорили.'">новий варіант з обговорення</button>
       <button class="chip" data-on:click="$ask = 'Дай 3–5 аргументів і контраргументів щодо відкритого варіанту для розмови із замовником.'">аргументи</button>
       <button class="chip" data-on:click="$ask = 'Порівняй відкритий варіант з TO-BE за ТЗ: що відрізняється і чому.'">порівняти з ТЗ</button>
       <button class="chip" data-on:click="$ask = 'Які питання варто поставити замовнику зараз, щоб ухвалити рішення?'">питання замовнику</button>
       <button class="chip" data-on:click="$ask = 'Онови діаграми відкритого варіанту відповідно до останніх рішень.'">оновити діаграми</button>
+      {% else %}
+      <button class="chip" data-on:click="$ask = 'Перевір сказане за останні хвилини з документами, кодом і тікетами: де є розбіжності?'">перевірити з кодом і тікетами</button>
+      <button class="chip" data-on:click="$ask = 'Які питання варто поставити зараз, щоб закрити тему?'">питання зараз</button>
+      <button class="chip" data-on:click="$ask = 'Сформулюй доручення з того, що обговорили: хто, що, до коли.'">доручення</button>
+      <button class="chip" data-on:click="$ask = 'Підсумуй рішення, ухвалені на зустрічі, і що лишилось відкритим.'">підсумок</button>
+      {% endif %}
     </div>
     {% if pending %}<p class="muted">У черзі: {% for r in pending %}<span class="q">«{{ r.text[:80] }}»</span> {% endfor %}</p>{% endif %}
   </section>
 
+  {% if project %}
+  <section class="card">
+    <h2>Проєкт <span class="muted">{{ project.project }}</span></h2>
+    <p class="small">Трекер: {% if project.tracker %}<b{% if project.tracker.startswith('помилка') %} class="err"{% endif %}>{{ project.tracker }}</b>{% else %}<span class="muted">не налаштовано</span>{% endif %}</p>
+    <p class="small">Індекс: {{ project.index or '—' }}</p>
+    {% if project.index_warning %}<p class="small warn">{{ project.index_warning }}</p>{% endif %}
+    <div class="row">
+      {% if indexing.on %}<span class="spin"></span> <span class="muted small">{{ indexing.msg }}</span>
+      {% else %}<button class="btn ghost" data-on:click="@post('/control/index')">Оновити індекс</button>
+      {% if indexing.msg %}<span class="muted small">{{ indexing.msg }}</span>{% endif %}{% endif %}
+    </div>
+  </section>
+  {% endif %}
+
   <section class="card">
     <h2>Агент <span class="muted">({{ agent.model }})</span></h2>
+    {% if agent.attached %}
+    <p>Підключена сесія <b>{{ agent.attached.client }}</b> з {{ agent.attached.at }}{% if agent.attached.last_call %}, останній виклик {{ agent.attached.last_call }}{% endif %}</p>
+    <div class="row"><button class="btn" data-on:click="@post('/control/detach')">Відключити</button></div>
+    {% endif %}
     <p>
-      {% if agent.running %}<span class="spin"></span> <b>працює</b> з {{ agent.started[11:] }}
-      {% elif not agent.enabled %}<b>на паузі</b>
-      {% else %}очікує{% if agent.last %} · останній запуск {{ agent.last[11:] }}{% endif %}{% endif %}
-      {% if agent.heard %} · нових рядків розмови: {{ agent.heard }}{% endif %}
+      {% if agent.running %}<span class="spin"></span> {% endif %}<b>{{ agent.agent }}</b>
+      {% if agent.waiting.requests or agent.waiting.lines %}<span class="muted"> · чекають: запитів {{ agent.waiting.requests }}, рядків розмови {{ agent.waiting.lines }}</span>{% endif %}
     </p>
     {% if agent.error %}<p class="err">{{ agent.error }}</p>{% endif %}
     <div class="row">
-      {% if agent.running %}<button class="btn" data-on:click="@post('/control/agent-stop')">Перервати</button>{% endif %}
-      {% if agent.enabled %}<button class="btn ghost" data-on:click="@post('/control/agent-off')">Пауза</button>
-      {% else %}<button class="btn" data-on:click="@post('/control/agent-on')">Увімкнути</button>{% endif %}
-      {% if agent.heard and not agent.running %}<button class="btn ghost" data-on:click="@post('/control/agent-now')">Обробити розмову зараз</button>{% endif %}
+      {% if 'Запустити агента' in agent.buttons %}<button class="btn primary" data-on:click="@post('/control/agent-start')">Запустити агента</button>{% endif %}
+      {% if 'Пауза' in agent.buttons %}<button class="btn ghost" data-on:click="@post('/control/agent-off')">Пауза</button>{% endif %}
+      {% if 'Увімкнути' in agent.buttons %}<button class="btn" data-on:click="@post('/control/agent-on')">Увімкнути</button>{% endif %}
+      {% if 'Зупинити агента' in agent.buttons %}<button class="btn ghost" data-on:click="confirm('Зупинити процес агента? Запуск, що триває, буде перервано.') && @post('/control/agent-kill')">Зупинити агента</button>{% endif %}
+      {% if agent.heard and agent.pid and not agent.running %}<button class="btn ghost" data-on:click="@post('/control/agent-now')">Обробити розмову зараз</button>{% endif %}
       {% if agent.auto %}<button class="btn ghost" title="Розмова сама запускає агента" data-on:click="@post('/control/auto-off')">Авто: так</button>
       {% else %}<button class="btn ghost" data-on:click="@post('/control/auto-on')">Авто: ні</button>{% endif %}
       <button class="btn ghost" title="Почати нову сесію Claude" data-on:click="@post('/control/agent-reset')">Нова сесія</button>
+    </div>
+    <div class="pace" title="Рядки розмови без запиту запускають агента після паузи в розмові або після стількох рядків — що настане раніше">
+      <label>Пауза <input type="range" min="1" max="60" data-bind:quiet data-on:change="@post('/control/pace')"> <b data-text="$quiet + ' с'"></b></label>
+      <label>або рядків <input type="number" min="1" max="30" data-bind:batch data-on:change="@post('/control/pace')"></label>
     </div>
   </section>
 
@@ -69,6 +98,7 @@
           {% if a.variant %}<a href="#{{ a.variant }}" data-on:click__prevent="$tab = '{{ a.variant }}'; $cmp = false">{{ a.variant }}</a>{% endif %}
           <span class="muted">{{ (a.at or '')[11:16] }}</span></div>
         <div class="atext">{{ a.text }}</div>
+        {% if a.evidence %}<div class="muted small">підстава: {% for e in a.evidence %}<a href="/evidence?ref={{ e|urlencode }}" target="_blank">{{ e }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
         {% if a.request %}<div class="muted small">на запит: {{ a.request }}</div>{% endif %}
       </li>
       {% endfor %}

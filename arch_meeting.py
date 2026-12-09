@@ -20,6 +20,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -32,10 +33,18 @@ import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import diagrams
+import mcp_inbox
+import meeting_types as mt
+import processes as px
+import project as pj
+from meeting_types import DomainError
 
 HERE = Path(__file__).resolve().parent
 UI = HERE / "arch_meeting_ui"
 INSTRUCTIONS = HERE / "AGENTS.md"
+TYPE_INSTRUCTIONS = HERE / "agents"
+ADVICE_KINDS = ("suggestion", "risk", "question", "argument", "answer", "gap")
+LOCAL = ("127.0.0.1", "::1", "localhost")
 STATE = ".arch-meeting"
 STATUSES = ("draft", "discussed", "preferred", "rejected")
 KINDS = ("as-is", "to-be", "proposal", "alternative")
@@ -109,8 +118,9 @@ def load_variant(folder: Path) -> dict:
     for p in sorted(p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in EXT):
         text = p.read_text(encoding="utf-8", errors="replace")
         fmt = EXT[p.suffix.lower()]
+        drawn = diagrams.inline_includes(text, folder) if fmt == "plantuml" else text
         found.append({"file": p.name, "path": str(p), "format": fmt, "title": diagram_title(p, text), "text": text,
-                      "key": hashlib.sha256(f"{fmt}\0{text}".encode()).hexdigest()[:20]})
+                      "drawn": drawn, "key": hashlib.sha256(f"{fmt}\0{drawn}".encode()).hexdigest()[:20]})
     mtimes = [p.stat().st_mtime for p in [folder, *folder.iterdir()]]
     return {
         "id": folder.name, "title": str(meta.get("title") or folder.name), "kind": str(meta.get("kind") or "proposal"),
@@ -130,11 +140,60 @@ def load(ws: Path) -> dict:
     order += sorted((v for v in folders if v not in order), key=lambda v: folders[v].stat().st_ctime)
     advice = read_yaml(ws / "advice.yaml", [])
     advice = [a for a in advice if isinstance(a, dict)] if isinstance(advice, list) else []
+    meeting_type = mt.meeting_type_of(board)
+    if meeting_type not in mt.TYPES:
+        meeting_type = mt.DEFAULT_TYPE
+    roots = [ws] + ([Path(p)] if (p := project_of(ws, board)) else [])
     return {
         "title": board.get("title") or ws.name, "subtitle": board.get("subtitle") or "",
         "variants": [load_variant(folders[v]) for v in order], "advice": advice,
         "log": read_jsonl(ws / "log.jsonl")[-60:][::-1],
+        "meeting_type": meeting_type, "type_label": mt.TYPES[meeting_type]["label"],
+        "sections": mt.board_sections(ws, meeting_type, roots), "board": board,
     }
+
+
+PROJECTS: dict[str, str | None] = {}     # workspace -> project folder, set by `serve --project` or found on load
+
+
+def project_of(ws: Path, board: dict | None = None) -> str | None:
+    key = str(ws)
+    if key not in PROJECTS:
+        try:
+            found = pj.find_project(ws, None, board)
+        except DomainError:
+            found = None
+        PROJECTS[key] = str(found) if found else None
+    return PROJECTS[key]
+
+
+def give_advice(ws: Path, item: dict, by: str, variants: list[str] | None = None) -> dict:
+    """advice/give: validate one advice item and put it at the top of advice.yaml (newest first)."""
+    kind = str(item.get("kind") or "")
+    if kind not in ADVICE_KINDS:
+        raise DomainError("invalid", "kind must be " + ", ".join(ADVICE_KINDS[:-1]) + " or " + ADVICE_KINDS[-1])
+    text = str(item.get("text") or "").strip()
+    if not text:
+        raise DomainError("invalid", "advice needs text")
+    evidence = item.get("evidence") or []
+    evidence = [str(e) for e in evidence] if isinstance(evidence, list) else [str(evidence)]
+    if kind == "gap" and not evidence:
+        raise DomainError("invalid", "a gap names at least one file, document or ticket as evidence")
+    variant = item.get("variant") or None
+    if variant is not None and variants is not None and variant not in variants:
+        raise DomainError("not-found", f"no variant {variant}")
+    entry = {"at": now()[:16], "variant": variant, "kind": kind, "text": text, "by": by}
+    if evidence:
+        entry["evidence"] = evidence
+    if item.get("answers"):
+        entry["answers"] = str(item["answers"])
+    if item.get("request"):
+        entry["request"] = str(item["request"])
+    path = ws / "advice.yaml"
+    old = read_yaml(path, [])
+    old = old if isinstance(old, list) else []
+    path.write_text(yaml.safe_dump([entry] + old, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
+    return {"type": "advice/given", **entry}
 
 
 # --- rendering ---------------------------------------------------------------------------------------------------
@@ -148,11 +207,11 @@ def render_all(data: dict, ws: Path) -> None:
     """Every diagram of the workspace to SVG (memory + disk cache); a failed one keeps its error."""
     with _render_lock:
         todo = [d for v in data["variants"] for d in v["diagrams"] if d["key"] not in SVG and d["key"] not in ERRORS]
-        puml = {d["key"]: d["text"] for d in todo if d["format"] == "plantuml"}
+        puml = {d["key"]: d["drawn"] for d in todo if d["format"] == "plantuml"}
         results = diagrams.render_plantuml_batch(puml, ws) if puml else {}
         for d in todo:
             if d["format"] != "plantuml":
-                results[d["key"]] = diagrams.render(d["format"], d["text"], ws)
+                results[d["key"]] = diagrams.render(d["format"], d["drawn"], ws)
         for key, r in results.items():
             if r.get("svg"):
                 SVG[key] = r["svg"]
@@ -180,8 +239,23 @@ def check(ws: Path) -> int:
             else:
                 bad += 1
                 print(f"ERROR {v['id']}/{d['file']}: {d['error']}")
-    print(f"{len(data['variants'])} variants, {sum(len(v['diagrams']) for v in data['variants'])} diagrams, "
-          f"{bad} errors")
+    for a in data["advice"]:
+        if a.get("kind") and a["kind"] not in ADVICE_KINDS:
+            print(f"WARN  advice.yaml: kind '{a['kind']}' is not one of {', '.join(ADVICE_KINDS)}")
+        if a.get("kind") == "gap" and not a.get("evidence"):
+            bad += 1
+            print(f"ERROR advice.yaml: a gap without evidence: {str(a.get('text'))[:60]}")
+    for sec in data["sections"]:
+        if sec["error"]:
+            bad += 1
+            print(f"ERROR sections/{sec['error']}")
+        for i in sec["items"]:
+            if mt.SECTIONS.get(sec["id"], {}).get("evidence") and not i["evidence"]:
+                bad += 1
+                print(f"ERROR sections/{sec['id']}.yaml: {i['id']} needs evidence")
+    print(f"{data['meeting_type']} meeting, {len(data['variants'])} variants, "
+          f"{sum(len(v['diagrams']) for v in data['variants'])} diagrams, "
+          f"{sum(len(s['items']) for s in data['sections'])} section items, {bad} errors")
     return 1 if bad else 0
 
 
@@ -190,7 +264,9 @@ env.globals.update(
     KIND_LABEL={"as-is": "AS-IS", "to-be": "TO-BE (ТЗ)", "proposal": "Пропозиція", "alternative": "Альтернатива"},
     STATUS_LABEL={"draft": "чернетка", "discussed": "обговорено", "preferred": "обрано", "rejected": "відхилено"},
     ADVICE_LABEL={"suggestion": "порада", "risk": "ризик", "question": "питання", "argument": "аргумент",
-                  "answer": "відповідь"},
+                  "answer": "відповідь", "gap": "розбіжність"},
+    ITEM_LABEL={"open": "відкрито", "done": "виконано", "dropped": "знято"},
+    TYPES=mt.TYPES, ITEM_STATUSES=mt.ITEM_STATUSES,
     STATUSES=STATUSES,
     fresh=lambda ts, seconds=180: time.time() - ts < seconds,
 )
@@ -268,11 +344,20 @@ def export_html(ws: Path, only: list[str] | None = None, skip: list[str] | None 
             else:
                 warnings.append(f"{v['id']}/{d['file']}: not rendered, left out ({d['error']})")
         v["diagrams"] = kept
+    sections = []
+    named = [x for x in only or [] if any(sec["id"] == x for sec in data["sections"])]
+    for sec in data["sections"]:          # D3: sections are the shareable part; dropped items are left out
+        if sec["id"] in (skip or []) or (named and sec["id"] not in named):
+            continue
+        items = [i for i in sec["items"] if i["status"] != "dropped"]
+        if items:
+            sections.append({**sec, "items": items})
     generated = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
     title = str(board.get("export_title") or data["title"])
     page = env.get_template("export.html").render(
         title=title, subtitle=board.get("export_subtitle", data["subtitle"]), intro=str(board.get("export_intro") or "").strip(),
         variants=chosen, ids={v["id"] for v in chosen}, titles={v["id"]: v["title"] for v in chosen},
+        sections=sections, type_label=data["type_label"], meeting_type=data["meeting_type"],
         generated=generated, sources=sources,
         css=(UI / "static" / "app.css").read_text(encoding="utf-8"), export_css=EXPORT_CSS,
         datastar=(UI / "static" / "datastar.js").read_text(encoding="utf-8"),
@@ -281,61 +366,187 @@ def export_html(ws: Path, only: list[str] | None = None, skip: list[str] | None 
     return page, warnings
 
 
+# --- the agent inbox files ---------------------------------------------------------------------------------------
+
+LINE = re.compile(r"^\[([^\]]*)\]\s*([^:]+?):\s?(.*)$")
+
+
+def append_transcript(ws: Path, lines: list[dict]) -> None:
+    """transcript.md is the only way heard lines reach the agent (review 2026-12-09 D1)."""
+    with (ws / "transcript.md").open("a", encoding="utf-8") as f:
+        f.writelines(f"[{l.get('t', '')}] {l.get('who', '?')}: {l.get('text', '')}\n" for l in lines)
+
+
+def read_transcript(ws: Path) -> list[dict]:
+    try:
+        raw = (ws / "transcript.md").read_text(encoding="utf-8").splitlines()
+    except FileNotFoundError:
+        return []
+    out = []
+    for line in raw:
+        if not line.strip():
+            continue
+        m = LINE.match(line)
+        out.append({"t": m.group(1), "who": m.group(2), "text": m.group(3)} if m else {"t": "", "who": "?", "text": line})
+    return out
+
+
+@contextlib.contextmanager
+def state_lock(ws: Path):
+    """agent.yaml is shared by the board and the agent process: read-merge-write under one lock."""
+    import fcntl
+    with (state_dir(ws) / "agent.lock").open("w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f, fcntl.LOCK_UN)
+
+
 # --- the agent ---------------------------------------------------------------------------------------------------
 
 class Agent:
-    """Runs Claude Code headless in the workspace, one run at a time, on typed requests and new transcript lines."""
+    """Runs Claude Code headless in the workspace, one run at a time, on typed requests and new transcript lines.
 
-    TRANSCRIPT_QUIET = 12      # seconds of silence before transcript-only lines start a run
-    TRANSCRIPT_BATCH = 10      # or this many new lines
+    In the agent process (``runner=True``) it takes the inbox from requests.jsonl and transcript.md and runs; on the
+    board (``runner=False``) the same object only reads and changes the shared state in agent.yaml (pace, pause,
+    session) and serves an attached MCP session."""
 
-    def __init__(self, ws: Path, model: str | None, sources: list[Path], on_change, enabled: bool = True):
-        self.ws, self.model, self.sources, self.on_change, self.enabled = ws, model, sources, on_change, enabled
+    TRANSCRIPT_QUIET = 12      # default: seconds of silence before transcript-only lines start a run
+    TRANSCRIPT_BATCH = 10      # default: or this many new lines; both are set on the board and kept in agent.yaml
+
+    CHUNK = 60                 # at most this many transcript lines per run; older ones go first
+
+    def __init__(self, ws: Path, model: str | None, sources: list[Path], on_change, enabled: bool | None = None,
+                 project: Path | None = None, settings: dict | None = None, runner: bool = True):
+        self.ws, self.model, self.sources, self.on_change, self.runner = ws, model, sources, on_change, runner
+        self.project, self.settings = project, settings or {}
         st = read_yaml(state_dir(ws) / "agent.yaml", {})
         st = st if isinstance(st, dict) else {}
-        self.session = st.get("session")
-        self.done: set[str] = set(st.get("done") or [])
-        self.lines: list[dict] = []         # transcript lines not yet given to the agent
-        self.last_line = 0.0
+        self.index_pending = None
+        self.quiet, self.batch = self.TRANSCRIPT_QUIET, self.TRANSCRIPT_BATCH
+        self.pace_by_host = bool(st.get("pace_by_host"))
+        if "quiet" not in st and "batch" not in st:
+            self.type_pace(self.meeting_type())
+        self.refresh(st)
+        if "processed_until" not in st:     # a workspace from before the inbox files: lines heard so far are old
+            self.processed = len(read_transcript(ws))
+            self.save("processed_until")
+        if enabled is not None:
+            self.enabled = enabled
         self.running = False
         self.started = None
         self.error = None
         self.last = None
-        self.auto = True                    # transcript lines start runs by themselves
+        self.stopping = False
+        self.attached: dict | None = None   # an interactive session that has the inbox (D10), board side
+        self.lock = threading.Lock()
         self.wake = threading.Event()
         self.proc: subprocess.Popen | None = None
         threading.Thread(target=self._loop, daemon=True).start()
 
-    def save(self):
-        (state_dir(self.ws) / "agent.yaml").write_text(
-            yaml.safe_dump({"session": self.session, "done": sorted(self.done)}, allow_unicode=True), encoding="utf-8")
+    def refresh(self, st: dict | None = None) -> None:
+        """The shared state as agent.yaml has it now: the board and the agent process both change it."""
+        if st is None:
+            st = read_yaml(state_dir(self.ws) / "agent.yaml", {})
+            st = st if isinstance(st, dict) else {}
+        self.session = st.get("session")
+        self.index_sent = st.get("index_sent")     # mtime of the index the current session has seen
+        self.done: set[str] = set(st.get("done") or [])
+        self.pace_by_host = bool(st.get("pace_by_host"))
+        if "quiet" in st or "batch" in st:
+            self.set_pace(st.get("quiet", self.quiet), st.get("batch", self.batch))
+        self.run_no = int(st.get("runs") or 0)
+        self.processed = int(st.get("processed_until") or 0)
+        self.enabled = not st.get("paused", False)
+        self.auto = st.get("auto", True)           # transcript lines start runs by themselves
+        self.run_now = bool(st.get("run_now"))
+
+    def save(self, *keys: str) -> None:
+        """Write the named fields (all when none are named) into agent.yaml, keeping what the other process wrote."""
+        values = {"session": self.session, "done": sorted(self.done), "quiet": self.quiet, "batch": self.batch,
+                  "pace_by_host": self.pace_by_host, "runs": self.run_no, "index_sent": self.index_sent,
+                  "processed_until": self.processed, "paused": not self.enabled, "auto": self.auto,
+                  "run_now": self.run_now}
+        path = state_dir(self.ws) / "agent.yaml"
+        with state_lock(self.ws):
+            st = read_yaml(path, {})
+            st = st if isinstance(st, dict) else {}
+            st.update({k: values[k] for k in (keys or values)})
+            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+
+    def meeting_type(self) -> str:
+        board = read_yaml(self.ws / "board.yaml", {})
+        t = mt.meeting_type_of(board if isinstance(board, dict) else {})
+        return t if t in mt.TYPES else mt.DEFAULT_TYPE
+
+    def set_pace(self, quiet, batch, by_host: bool = False) -> dict:
+        """How soon transcript lines alone start a run: after ``quiet`` seconds of silence (1–60) or ``batch`` lines
+        (1–30), whichever comes first."""
+        with contextlib.suppress(TypeError, ValueError):
+            self.quiet = min(60, max(1, int(quiet)))
+        with contextlib.suppress(TypeError, ValueError):
+            self.batch = min(30, max(1, int(batch)))
+        if by_host:
+            self.pace_by_host = True
+        return {"type": "agent/pace-set", "quiet": self.quiet, "batch": self.batch,
+                "by": "host" if by_host else "type default"}
+
+    def type_pace(self, meeting_type: str) -> dict | None:
+        """The meeting type brings its default pace, unless the host has set the pace by hand."""
+        if self.pace_by_host or meeting_type not in mt.TYPES:
+            return None
+        pace = mt.TYPES[meeting_type]["pace"]
+        return {**self.set_pace(pace["quiet"], pace["batch"]), "from": "type default"}
 
     def pending(self) -> list[dict]:
-        return [r for r in read_jsonl(self.ws / "requests.jsonl") if r.get("id") not in self.done]
+        taken = self.attached["requests"] if self.attached else set()
+        return [r for r in read_jsonl(self.ws / "requests.jsonl") if r.get("id") not in self.done
+                and r.get("id") not in taken]
 
-    def heard(self, lines: list[dict]) -> None:
-        self.lines.extend(lines)
-        self.last_line = time.time()
-        self.wake.set()
+    @property
+    def lines(self) -> list[dict]:
+        """Transcript lines after processed_until: what no run (and no attached session) has seen yet."""
+        return read_transcript(self.ws)[self.processed:]
+
+    def last_line(self) -> float:
+        try:
+            return (self.ws / "transcript.md").stat().st_mtime
+        except FileNotFoundError:
+            return 0.0
 
     def view(self) -> dict:
-        return {"enabled": self.enabled, "running": self.running, "error": self.error, "last": self.last,
-                "pending": len(self.pending()), "heard": len(self.lines), "session": bool(self.session),
-                "auto": self.auto, "started": self.started, "model": self.model or "default"}
+        a = self.attached
+        return {"enabled": self.enabled, "pending": len(self.pending()), "heard": len(self.lines),
+                "session": bool(self.session), "auto": self.auto, "model": self.model or "default",
+                "quiet": self.quiet, "batch": self.batch,
+                "attached": {"session": a["session"], "client": a["client"], "at": a["at"][11:16],
+                             "last_call": a["last_call"][11:16] if a.get("last_call") else None}
+                if a else None}
+
+    def marker(self) -> Path:
+        return state_dir(self.ws) / "attached.yaml"
 
     def _due(self) -> bool:
-        if not self.enabled or self.running:
+        if not self.enabled or self.running or self.attached or self.marker().exists():
             return False
         if self.pending():
             return True
-        if self.lines and self.auto:
-            return len(self.lines) >= self.TRANSCRIPT_BATCH or time.time() - self.last_line > self.TRANSCRIPT_QUIET
+        lines = self.lines
+        if lines and (self.auto or self.run_now):
+            return self.run_now or len(lines) >= self.batch or time.time() - self.last_line() > self.quiet
         return False
 
     def _loop(self):
-        while True:
-            self.wake.wait(5)
+        while not self.stopping:
+            self.wake.wait(1)
             self.wake.clear()
+            if self.attached and time.time() - self.attached["last_seen"] > self.SILENT:
+                self.detach(self.attached["session"], "silent")
+            if not self.runner:
+                continue
+            with contextlib.suppress(Exception):
+                self.refresh()
             if self._due():
                 try:
                     self._run()
@@ -345,21 +556,138 @@ class Agent:
                     self.on_change()
 
     def stop(self):
+        """The agent process is asked to end (SIGTERM): the current run is killed and its items stay in the inbox."""
+        self.stopping = True
+        self.wake.set()
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.proc.pid, signal.SIGTERM)
 
     def reset(self):
         self.session = None
-        self.save()
+        self.index_sent = None
+        self.save("session", "index_sent")
+
+    # --- attached session (chapter `attach`) ---------------------------------------------------------------------
+
+    SILENT = 600              # a session without calls for 10 minutes is detached by the board
+
+    def attach(self, client: str, name: str = "", host: str | None = None) -> str:
+        if host and host not in LOCAL:
+            raise DomainError("forbidden", "the inbox is open only to this computer")
+        with self.lock:
+            if self.attached:
+                raise DomainError("conflict", f"session {self.attached['session']} ({self.attached['client']}) is "
+                                              "attached")
+            sid = "s-" + uuid.uuid4().hex[:6]
+            self.attached = {"session": sid, "client": client, "name": name, "at": now(), "last_call": None,
+                             "last_seen": time.time(), "requests": set()}
+            self.marker().write_text(yaml.safe_dump({"session": sid, "client": client, "at": self.attached["at"]}),
+                                     encoding="utf-8")
+        st = px.read_status(self.ws, "agent")
+        running = self.running or st.get("state") == "running"
+        headless = f"paused after run {st.get('run') or self.run_no}" if running else "paused"
+        append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner",
+                                             "text": f"Підключена сесія {client} ({sid}); headless — {headless}"})
+        self.on_change()
+        return sid
+
+    def known(self, session: str | None) -> bool:
+        return bool(self.attached and session and self.attached["session"] == session)
+
+    def touch(self, session: str) -> None:
+        if self.known(session):
+            self.attached["last_seen"] = time.time()
+            self.attached["last_call"] = now()
+
+    def take(self, session: str, wait: int = 0) -> dict:
+        """inbox/take: the new lines and requests go to the attached session only."""
+        if not self.known(session):
+            raise DomainError("forbidden", "the inbox is taken only by the attached session")
+        deadline = time.time() + wait
+        while True:
+            with self.lock:
+                self.refresh()
+                requests = self.pending()
+                lines = self.lines
+                if lines:
+                    self.processed += len(lines)
+                    self.save("processed_until")
+                self.attached["requests"].update(r["id"] for r in requests)
+            if requests or lines or time.time() >= deadline:
+                break
+            time.sleep(0.5)
+            self.touch(session)
+        if requests or lines:
+            append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                         f"Сесія {session} взяла: запитів {len(requests)}, рядків розмови {len(lines)}"})
+            self.on_change()
+        return {"type": "inbox/taken", "session": session, "meeting_type": self.meeting_type(),
+                "requests": [{"id": r["id"], "at": r.get("at"), "text": r.get("text"),
+                              "context": {"tab": r.get("tab"), "compare": r.get("compare")}} for r in requests],
+                "lines": lines}
+
+    def mark_handled(self, session: str, ids: list[str]) -> dict:
+        if not self.known(session):
+            raise DomainError("forbidden", "not the attached session")
+        missing = [i for i in ids if i not in self.attached["requests"]]
+        if missing:
+            raise DomainError("not-found", f"not taken by this session: {', '.join(missing)}")
+        with self.lock:
+            self.refresh()
+            self.done.update(ids)
+            self.attached["requests"].difference_update(ids)
+            self.save("done")
+        self.on_change()
+        return {"type": "request/handled", "requests": ids, "by": f"session {session}"}
+
+    def detach(self, session: str | None, reason: str = "host") -> dict:
+        with self.lock:
+            if not self.attached or (session and self.attached["session"] != session):
+                raise DomainError("not-found", "no such session")
+            sid, back = self.attached["session"], sorted(self.attached["requests"])
+            self.attached = None
+            self.marker().unlink(missing_ok=True)
+        text = {"silent": "no calls for 10 min", "host": "відключено з панелі", "session": "сесія відключилась"}
+        append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                     f"Сесія {sid}: {text.get(reason, reason)}; повернуто в чергу: {len(back)}; headless — далі"})
+        self.wake.set()
+        self.on_change()
+        return {"type": "session/detached", "session": sid, "back_in_inbox": back, "headless": "resumed",
+                "reason": reason}
+
+    # --- headless run ------------------------------------------------------------------------------------------
 
     def _prompt(self, requests: list[dict], lines: list[dict]) -> str:
         data = load(self.ws)
         variants = "\n".join(f"- {v['id']} [{v['kind']}, {v['status']}] {v['title']} — diagrams: "
                              f"{', '.join(d['file'] for d in v['diagrams']) or 'none'}" for v in data["variants"])
+        sections = "\n".join(f"- sections/{sec['id']}.yaml ({sec['title']}): {len(sec['items'])} items"
+                             for sec in data["sections"])
         parts = [f"Time: {now()}", f"Workspace (your cwd): {self.ws}",
+                 f"Meeting type: {data['meeting_type']} ({data['type_label']}) — follow agents/{data['meeting_type']}.md "
+                 "in your instructions",
                  f"Source material (read-only): {', '.join(map(str, self.sources)) or 'none'}",
                  f"Diagram formats that render here: {', '.join(diagrams.available())}",
+                 f"Board sections now:\n{sections or '(none)'}",
                  f"Variants now:\n{variants or '(none)'}"]
+        if self.project:
+            index = self.project / pj.STATE / "index.md"
+            tools = pj.agent_tools(self.settings.get("tracker"))
+            t = self.settings.get("tracker") or {}
+            parts.append(f"Project: {self.project} (read-only for you). Tracker: {t.get('kind') or 'none'} "
+                         f"{t.get('project') or ''}, read-only through: {', '.join(tools['allowed']) or 'none'}.")
+            if index.is_file():
+                # once per session, and again when it changes: the session keeps it, a resumed run need not resend
+                stamp = f"{index.stat().st_mtime:.0f}"
+                if not self.session or self.index_sent != stamp:
+                    parts.append(f"Project index ({index}):\n" + index.read_text(encoding="utf-8"))
+                    self.index_pending = stamp
+                else:
+                    parts.append(f"Project index: {index} — unchanged since you read it earlier in this session; "
+                                 "re-read the file when you need it.")
+            else:
+                parts.append(f"No project index yet (arch-meeting index {self.project}).")
         if requests:
             parts.append("Requests typed by the people in the meeting (handle every one):\n" + "\n".join(
                 f"- [{r['id']}] {r.get('at', '')} (open tab: {r.get('tab') or '-'}"
@@ -369,18 +697,35 @@ class Agent:
             parts.append("New meeting transcript lines (Me = our side, Them = the customer):\n" + "\n".join(
                 f"[{l.get('t', '')}] {l.get('who', '?')}: {l.get('text', '')}" for l in lines))
         parts.append("Do the work in the workspace files now (see your instructions), run `arch-meeting check .` if "
-                     "you touched diagrams, then answer with ONE short line in Ukrainian saying what you changed.")
+                     "you touched diagrams or sections, then answer with ONE short line in Ukrainian saying what you "
+                     "changed.")
         return "\n\n".join(parts)
+
+    def instructions(self) -> str:
+        """AGENTS.md (common) plus the meeting type's own instructions."""
+        meeting_type = self.meeting_type()
+        text = INSTRUCTIONS.read_text(encoding="utf-8")
+        typed = TYPE_INSTRUCTIONS / f"{meeting_type}.md"
+        if typed.is_file():
+            text += f"\n\n# agents/{meeting_type}.md\n\n" + typed.read_text(encoding="utf-8")
+        return text
 
     def _command(self) -> list[str]:
         exe = shutil.which("claude")
         if not exe:
             raise RuntimeError("claude is not on PATH")
         allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Bash(arch-meeting:*)", "Bash(plantuml:*)", "Bash(d2:*)",
-                   "Bash(dot:*)", "Bash(cp:*)", "Bash(mkdir:*)", "Bash(ls:*)", "Bash(pandoc:*)", "Bash(rg:*)"]
-        cmd = [exe, "-p", "--output-format", "json", "--permission-mode", "acceptEdits",
-               "--allowedTools", *allowed, "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}',
-               "--append-system-prompt", INSTRUCTIONS.read_text(encoding="utf-8")]
+                   "Bash(dot:*)", "Bash(cp:*)", "Bash(mkdir:*)", "Bash(ls:*)", "Bash(pandoc:*)", "Bash(rg:*)",
+                   "Bash(git log:*)", "Bash(git show:*)", "Bash(git grep:*)"]
+        tools = pj.agent_tools(self.settings.get("tracker"))
+        allowed += tools["allowed"]
+        cmd = [exe, "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", *allowed]
+        denied = read_only_rules(self.sources, self.ws)
+        if denied:
+            cmd += ["--disallowedTools", *denied]
+        if not tools["mcp"]:
+            cmd += ["--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}']
+        cmd += ["--append-system-prompt", self.instructions()]
         for s in self.sources:
             cmd += ["--add-dir", str(s)]
         if self.model:
@@ -390,9 +735,12 @@ class Agent:
         return cmd
 
     def _run(self):
-        requests, lines = self.pending(), self.lines[:]
-        self.lines = self.lines[len(lines):]
+        requests, lines, start = self.pending(), self.lines[:self.CHUNK], self.processed
         self.running, self.error, self.started = True, None, now()
+        self.run_no += 1
+        if self.run_now:
+            self.run_now = False
+            self.save("run_now")
         what = ", ".join(filter(None, [f"запитів: {len(requests)}" if requests else "",
                                        f"рядків розмови: {len(lines)}" if lines else ""]))
         append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text": f"Агент працює ({what})"})
@@ -400,93 +748,107 @@ class Agent:
         prompt = self._prompt(requests, lines)
         (state_dir(self.ws) / "last-prompt.txt").write_text(prompt, encoding="utf-8")
         self.proc = subprocess.Popen(self._command(), cwd=self.ws, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                     stderr=subprocess.PIPE, text=True)
+                                     stderr=subprocess.PIPE, text=True, start_new_session=True)
         try:
             out, err = self.proc.communicate(prompt, timeout=900)
         except subprocess.TimeoutExpired:
-            self.proc.kill()
-            out, err = "", "timeout after 900 s"
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(self.proc.pid, signal.SIGKILL)
+            out, err = self.proc.communicate()
+            err = "timeout after 900 s"
         code = self.proc.returncode
         (state_dir(self.ws) / "last-run.json").write_text(out or err or "", encoding="utf-8")
         result = None
-        try:
-            res = json.loads(out)
-            result = res.get("result")
-            self.session = res.get("session_id") or self.session
-            if res.get("is_error"):
-                self.error = str(result or res.get("subtype"))
-        except (json.JSONDecodeError, TypeError):
-            self.error = (err or out or f"exit code {code}").strip()[-400:]
-            if self.session and "session" in (err or "").lower():
-                self.session = None          # a stale session: the next run starts fresh
-        if code != 0 and not self.error:
-            self.error = f"exit code {code}: {(err or '').strip()[-300:]}"
-        if self.error:
-            self.lines = lines + self.lines  # the transcript lines go again with the next run
+        if self.stopping:
+            self.error = "the agent was stopped"
         else:
+            try:
+                res = json.loads(out)
+                result = res.get("result")
+                self.session = res.get("session_id") or self.session
+                if res.get("is_error"):
+                    self.error = str(result or res.get("subtype"))
+            except (json.JSONDecodeError, TypeError):
+                self.error = (err or out or f"exit code {code}").strip()[-400:]
+                if self.session and "session" in (err or "").lower():
+                    self.session = None          # a stale session: the next run starts fresh
+            if code != 0 and not self.error:
+                self.error = f"exit code {code}: {(err or '').strip()[-300:]}"
+        if not self.error:                   # a failed run leaves its requests and lines in the inbox
             self.done.update(r["id"] for r in requests)
-        self.save()
+            self.processed = start + len(lines)
+            if self.index_pending:
+                self.index_sent, self.index_pending = self.index_pending, None
+        if not self.session:
+            self.index_sent = None
+        with self.lock:
+            done, session, index_sent, processed, runs = (self.done, self.session, self.index_sent, self.processed,
+                                                          self.run_no)
+            self.refresh()                   # the board may have changed the pace or the pause meanwhile
+            self.done |= done
+            self.session, self.index_sent, self.run_no = session, index_sent, runs
+            self.processed = max(self.processed, processed)
+            self.save("session", "done", "runs", "index_sent", "processed_until")
         self.last = now()
         self.running = False
         append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "agent", "error": bool(self.error),
                                              "text": (result or self.error or "(без відповіді)").strip()[:1500]})
         self.on_change()
 
+    def status(self) -> dict:
+        """agent.status.json: what the board shows about the agent process."""
+        return {"state": "running" if self.running else "waiting", "run": self.run_no, "started": self.started,
+                "last": self.last, "error": self.error, "pid": os.getpid()}
+
+
+def read_only_rules(sources: list[Path], ws: Path) -> list[str]:
+    """Claude Code deny rules that keep the project read-only for the agent (D8). When the workspace lies inside a
+    source folder, every sibling on the way down to it is denied instead of the whole folder."""
+    rules: list[str] = []
+
+    def deny(path: Path, folder: bool):
+        target = f"/{path}/**" if folder else f"/{path}"
+        rules.extend(f"{tool}({target})" for tool in ("Edit", "Write", "NotebookEdit"))
+
+    for src in sources:
+        src, ws_r = src.resolve(), ws.resolve()
+        if ws_r == src or src in ws_r.parents:
+            here = src
+            for part in ws_r.relative_to(src).parts:
+                for child in sorted(here.iterdir()):
+                    if child.name != part:
+                        deny(child, child.is_dir())
+                here = here / part
+        elif ws_r not in src.parents:
+            deny(src, True)
+    return list(dict.fromkeys(rules))
+
 
 # --- following the meeting -----------------------------------------------------------------------------------------
 
 class Listener:
-    """Follows the voice-to-clip meeting transcript and hands new lines to the agent."""
+    """The listening process: follows a voice-to-clip recording and appends its lines to transcript.md; it never
+    calls the agent (review 2026-12-09 D1). Cursor, recording folder and mode in listen.yaml, state in
+    listen.status.json."""
 
-    def __init__(self, ws: Path, agent: Agent, on_change):
-        self.ws, self.agent, self.on_change = ws, agent, on_change
+    def __init__(self, ws: Path, mode: str = "attach"):
+        self.ws, self.mode = ws, mode
         self.on = False
-        self.status = "вимкнено"
-        self.recent: list[dict] = []
+        self.error = None
         st = read_yaml(state_dir(ws) / "listen.yaml", {})
         st = st if isinstance(st, dict) else {}
         self.cursor = int(st.get("cursor") or 0)
         self.folder = st.get("folder")
-
-    def view(self) -> dict:
-        return {"on": self.on, "status": self.status, "recent": self.recent[-8:], "cursor": self.cursor,
-                "available": bool(shutil.which("voice-to-clip"))}
+        self.recent: list[dict] = list(px.read_status(ws, "listen").get("recent") or [])
 
     def _vtc(self, *args, timeout=90) -> subprocess.CompletedProcess:
-        return subprocess.run(["voice-to-clip", "meeting", *args], capture_output=True, text=True, timeout=timeout)
+        return vtc(*args, timeout=timeout)
 
-    def start(self, record: bool) -> str:
-        if not shutil.which("voice-to-clip"):
-            return "voice-to-clip не знайдено"
-        if "recording" not in self._vtc("status", timeout=20).stdout:
-            if not record:
-                return "Запис не йде: натисніть «Записувати і слухати»"
-            subprocess.Popen(["voice-to-clip", "--meeting"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                             start_new_session=True)
-            for _ in range(15):
-                time.sleep(1)
-                if "recording" in self._vtc("status", timeout=20).stdout:
-                    break
-        folder = self._vtc("path", timeout=20).stdout.strip()
-        if folder != self.folder:              # another meeting: from its beginning
+    def follow(self, folder: str | None) -> None:
+        """Another recording than the one this workspace followed: from its first line."""
+        if folder != self.folder:
             self.folder, self.cursor = folder, 0
-        if not self.on:
-            self.on = True
-            threading.Thread(target=self._loop, daemon=True).start()
-        self.status = "слухаю"
-        self.on_change()
-        return ""
-
-    def stop(self, stop_recording: bool = False):
-        self.on = False
-        self.status = "вимкнено"
-        if stop_recording:
-            self._vtc("stop", timeout=20)
-        self.on_change()
-
-    def _save(self):
-        (state_dir(self.ws) / "listen.yaml").write_text(yaml.safe_dump({"cursor": self.cursor, "folder": self.folder}),
-                                                        encoding="utf-8")
+        self._save()
 
     def parse(self, stdout: str) -> list[dict]:
         new = []
@@ -495,8 +857,7 @@ class Listener:
             if m := re.match(r"^cursor:\s*(\d+)", raw):
                 self.cursor = max(self.cursor, int(m.group(1)))
                 continue
-            if m := re.match(r"^status:\s*(\w+)", raw):
-                self.status = "слухаю" if m.group(1) == "recording" else "запис зупинено"
+            if re.match(r"^status:\s*(\w+)", raw):
                 continue
             try:
                 item = json.loads(raw)
@@ -506,8 +867,6 @@ class Listener:
                 continue
             if isinstance(item.get("cursor"), int):
                 self.cursor = max(self.cursor, item["cursor"])
-            if isinstance(item.get("status"), str) and "text" not in item:
-                self.status = "слухаю" if item["status"] == "recording" else "запис зупинено"
             if "text" not in item:
                 continue
             self.cursor = max(self.cursor, int(item.get("n") or 0))
@@ -517,7 +876,28 @@ class Listener:
                         "text": str(item["text"]).strip()})
         return new
 
-    def _loop(self):
+    def _save(self):
+        (state_dir(self.ws) / "listen.yaml").write_text(
+            yaml.safe_dump({"cursor": self.cursor, "folder": self.folder, "mode": self.mode}), encoding="utf-8")
+
+    def status(self) -> dict:
+        return {"state": "listening" if self.on else "stopped", "mode": self.mode, "recording": self.folder,
+                "cursor": self.cursor, "recent": self.recent[-8:], "error": self.error, "pid": os.getpid()}
+
+    def receive(self, stdout: str) -> list[dict]:
+        """One tail's output: new lines to transcript.md, the cursor and the status file."""
+        new = self.parse(stdout)
+        if new:
+            append_transcript(self.ws, new)
+            self.recent = (self.recent + new)[-8:]
+            self.error = None
+        self._save()
+        px.write_status(self.ws, "listen", self.status())
+        return new
+
+    def run(self) -> None:
+        self.on = True
+        px.write_status(self.ws, "listen", self.status())
         while self.on:
             try:
                 run = self._vtc("tail", "--since", str(self.cursor), "--wait", "20", "--json", timeout=60)
@@ -525,28 +905,198 @@ class Listener:
                 continue
             if not self.on:
                 break
-            new = self.parse(run.stdout)
-            if new:
-                self.recent = (self.recent + new)[-30:]
-                self._save()
-                with (self.ws / "transcript.md").open("a", encoding="utf-8") as f:
-                    f.writelines(f"[{l['t']}] {l['who']}: {l['text']}\n" for l in new)
-                self.agent.heard(new)
-                self.on_change()
-            elif run.returncode != 0:
-                self.status = f"помилка voice-to-clip: {(run.stderr or '').strip()[:160]}"
-                self.on_change()
+            self.receive(run.stdout)
+            if run.returncode != 0 and not run.stdout.strip():
+                self.error = f"voice-to-clip tail failed: {(run.stderr or '').strip()[:160]}; retrying in 5 s"
+                print(self.error, flush=True)
+                px.write_status(self.ws, "listen", self.status())
                 time.sleep(5)
+
+
+def vtc(*args, timeout=90) -> subprocess.CompletedProcess:
+    return subprocess.run(["voice-to-clip", "meeting", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def recording_folder() -> str | None:
+    """The folder of the voice-to-clip recording that runs now, or None."""
+    try:
+        if "recording" not in vtc("status", timeout=20).stdout:
+            return None
+        return vtc("path", timeout=20).stdout.strip() or None
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+# --- the processes (chapter `processes`): the same code for the CLI and the panel --------------------------------
+
+def _log_events(ws: Path, events: list[dict], who: str = "people") -> None:
+    words = {"agent/process-started": "агента запущено", "agent/process-stopped": "агента зупинено",
+             "agent/paused": "агент на паузі", "agent/resumed": "агента увімкнено",
+             "listening/started": "слухання запущено", "listening/stopped": "слухання зупинено"}
+    for e in events:
+        extra = {"agent/process-started": f" (pid {e.get('pid')})",
+                 "listening/started": f" ({e.get('mode')}, з рядка {e.get('since')})",
+                 "listening/stopped": f" (рядок {e.get('last_line')}, запис {'зупинено' if e.get('recording') == 'stopped' else 'триває'})"}
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": who, "text": words.get(e["type"], e["type"])
+                                        + extra.get(e["type"], "")})
+
+
+def agent_args(model: str | None, sources: list[Path], project: Path | None) -> list[str]:
+    out = ["--model", model] if model else []
+    for s in sources:
+        out += ["--source", str(s)]
+    return out + (["--project", str(project)] if project else [])
+
+
+def start_agent(ws: Path, by: str = "host", client: str | None = None, model: str | None = None,
+                sources: list[Path] | None = None, project: Path | None = None) -> list[dict]:
+    snap = px.snapshot(ws, "agent")
+    st = read_yaml(state_dir(ws) / "agent.yaml", {})
+    processed = int((st if isinstance(st, dict) else {}).get("processed_until") or 0)
+    total = len(read_transcript(ws))
+    state = {"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"], "claude": bool(shutil.which("claude")),
+             "catch_up": {"from": processed + 1, "until": total} if isinstance(st, dict) and "processed_until" in st
+             and total > processed else None}
+    events = px.decide_agent_start(state, {"by": by, "client": client})
+    if events:
+        rec = px.spawn(ws, "agent", ["agent", str(ws), "--run", "--by", by, *agent_args(model, sources or [], project)])
+        events[0]["pid"] = rec["pid"]
+        _log_events(ws, events)
+    return events
+
+
+def stop_agent(ws: Path, client: str | None = None) -> list[dict]:
+    snap = px.snapshot(ws, "agent")
+    events = px.decide_agent_stop({"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"]},
+                                  {"client": client})
+    px.terminate(ws, "agent")
+    _log_events(ws, events)
+    return events
+
+
+def set_agent_paused(ws: Path, paused: bool, client: str | None = None) -> list[dict]:
+    path = state_dir(ws) / "agent.yaml"
+    with state_lock(ws):
+        st = read_yaml(path, {})
+        st = st if isinstance(st, dict) else {}
+        events = px.decide_set_paused({"paused": bool(st.get("paused"))}, {"paused": paused, "client": client})
+        if events:
+            st["paused"] = paused
+            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+    _log_events(ws, events)
+    return events
+
+
+def start_listening(ws: Path, mode: str, client: str | None = None) -> list[dict]:
+    snap = px.snapshot(ws, "listen")
+    st = read_yaml(state_dir(ws) / "listen.yaml", {})
+    st = st if isinstance(st, dict) else {}
+    present = bool(shutil.which("voice-to-clip"))
+    state = {"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"], "voice_to_clip": present,
+             "recording": recording_folder() if present and not snap["alive"] else None,
+             "folder": st.get("folder"), "cursor": st.get("cursor")}
+    events = px.decide_listening_start(state, {"mode": mode, "client": client})
+    if mode == "record":
+        subprocess.Popen(["voice-to-clip", "--meeting"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+        for _ in range(15):
+            time.sleep(1)
+            if folder := recording_folder():
+                events[0]["recording"] = folder
+                break
+        else:
+            raise DomainError("failed", "voice-to-clip did not start recording within 15 s")
+    rec = px.spawn(ws, "listen", ["listen", str(ws), "--run", "--mode", mode])
+    events[0]["pid"] = rec["pid"]
+    _log_events(ws, events)
+    return events
+
+
+def stop_listening(ws: Path, stop_recording: bool = False, client: str | None = None) -> list[dict]:
+    snap = px.snapshot(ws, "listen")
+    st = read_yaml(state_dir(ws) / "listen.yaml", {})
+    events = px.decide_listening_stop({"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"],
+                                       "cursor": (st if isinstance(st, dict) else {}).get("cursor")},
+                                      {"stop_recording": stop_recording, "client": client})
+    px.terminate(ws, "listen")
+    if stop_recording:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            vtc("stop", timeout=20)
+    _log_events(ws, events)
+    return events
+
+
+def run_agent_process(ws: Path, model: str | None, sources: list[Path], project: Path | None, settings: dict,
+                      by: str) -> int:
+    """`arch-meeting agent WS --run`: the agent process itself (started detached by --start, the panel or serve)."""
+    snap = px.snapshot(ws, "agent")
+    if snap["alive"] and snap["record"]["pid"] != os.getpid():
+        print(f"conflict: the agent already runs (pid {snap['record']['pid']})", file=sys.stderr)
+        return 1
+    px.claim(ws, "agent", by=by)
+    agent: Agent | None = None
+
+    def changed():
+        if agent:
+            px.write_status(ws, "agent", agent.status())
+
+    agent = Agent(ws, model, sources, changed, project=project, settings=settings, runner=False)
+    signal.signal(signal.SIGTERM, lambda *_: agent.stop())
+    signal.signal(signal.SIGINT, lambda *_: agent.stop())
+    changed()
+    print(f"agent: pid {os.getpid()}, workspace {ws}, model {model or 'default'}", flush=True)
+    agent.runner = True
+    try:
+        while not agent.stopping:
+            time.sleep(0.5)
+        while agent.running:                 # the killed run logs itself as failed and leaves its items in the inbox
+            time.sleep(0.1)
+    finally:
+        px.paths(ws, "agent")["status"].unlink(missing_ok=True)
+        px.release(ws, "agent")
+    print("agent: stopped", flush=True)
+    return 0
+
+
+def run_listen_process(ws: Path, mode: str) -> int:
+    """`arch-meeting listen WS --run`: the listening process itself."""
+    snap = px.snapshot(ws, "listen")
+    if snap["alive"] and snap["record"]["pid"] != os.getpid():
+        print(f"conflict: listening already runs (pid {snap['record']['pid']})", file=sys.stderr)
+        return 1
+    px.claim(ws, "listen", mode=mode)
+    listener = Listener(ws, mode)
+
+    def end(*_):
+        listener.on = False
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
+    try:
+        listener.follow(recording_folder())
+        print(f"listen: pid {os.getpid()}, {mode}, recording {listener.folder}, from line {listener.cursor + 1}",
+              flush=True)
+        listener.run()
+    finally:
+        listener.on = False
+        px.write_status(ws, "listen", listener.status())
+        px.release(ws, "listen")
+        print("listen: stopped", flush=True)
+    return 0
 
 
 # --- server ------------------------------------------------------------------------------------------------------
 
-def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
+def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, project: Path | None = None,
+             settings: dict | None = None):
+    """The board. With ``agent_on`` it starts the agent process when none runs (D5); stopping the board stops
+    neither the agent nor listening."""
     from datastar_py.starlette import DatastarResponse, read_signals
     from datastar_py.starlette import ServerSentEventGenerator as SSE
     from starlette.applications import Starlette
     from starlette.requests import Request
-    from starlette.responses import FileResponse, HTMLResponse, Response
+    from starlette.responses import FileResponse, HTMLResponse, JSONResponse, Response
     from starlette.routing import Route
     from watchfiles import awatch
 
@@ -556,16 +1106,66 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
     def bump():
         rev["n"] += 1
 
-    agent = Agent(ws, model, sources, bump, enabled=agent_on)
-    listener = Listener(ws, agent, bump)
+    PROJECTS[str(ws)] = str(project) if project else None
+    (state_dir(ws) / "attached.yaml").unlink(missing_ok=True)     # an MCP session does not outlive the board
+    agent = Agent(ws, model, sources, bump, project=project, settings=settings, runner=False)
+    indexing = {"on": False, "msg": ""}
+    startup = {"msg": ""}
+    if agent_on:
+        try:
+            start_agent(ws, "serve", model=model, sources=sources, project=project)
+        except DomainError as exc:
+            startup["msg"] = f"агента не запущено: {exc.message or exc}"
 
     def build_view() -> dict:
         data = load(ws)
         render_all(data, ws)
-        data["agent"] = agent.view()
-        data["listen"] = listener.view()
+        agent.refresh()
+        a = agent.view()
+        data["agent"] = {**a, **px.agent_view(px.snapshot(ws, "agent"), paused=not a["enabled"],
+                                              waiting={"requests": a["pending"], "lines": a["heard"]})}
+        if startup["msg"] and data["agent"]["state"] in ("none", "died"):
+            data["agent"]["error"] = startup["msg"]
+        data["listen"] = {**px.listening_view(px.snapshot(ws, "listen")),
+                          "available": bool(shutil.which("voice-to-clip"))}
         data["pending"] = agent.pending()
+        data["project"] = pj.project_status(project)
+        data["indexing"] = dict(indexing)
         return data
+
+    def local(request: Request) -> bool:
+        return not request.client or request.client.host in LOCAL
+
+    class Board:                         # what the MCP tools may do (mcp_inbox.handle)
+        attach, known, touch, take, mark_handled = agent.attach, agent.known, agent.touch, agent.take, agent.mark_handled
+
+        @staticmethod
+        def detach(session, by):
+            return agent.detach(session, by)
+
+        @staticmethod
+        def state():
+            data = load(ws)
+            return {"workspace": str(ws), "meeting_type": data["meeting_type"], "type_label": data["type_label"],
+                    "sections": [{"id": x["id"], "title": x["title"], "items": len(x["items"])}
+                                 for x in data["sections"]],
+                    "variants": [{"id": v["id"], "kind": v["kind"], "status": v["status"], "title": v["title"]}
+                                 for v in data["variants"]],
+                    "project": str(project) if project else None,
+                    "index": str(project / pj.STATE / "index.md") if project else None,
+                    "instructions": [str(INSTRUCTIONS), str(TYPE_INSTRUCTIONS / f"{data['meeting_type']}.md")]}
+
+        @staticmethod
+        def give_advice(item, by):
+            out = give_advice(ws, item, by, [v["id"] for v in load(ws)["variants"]])
+            bump()
+            return out
+
+        @staticmethod
+        def add_item(section, item, by):
+            out = mt.append_item(ws, agent.meeting_type(), section, {**item, "by": by})
+            bump()
+            return out
 
     async def view() -> dict:
         async with lock:
@@ -585,8 +1185,10 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
         tobe = next((v["id"] for v in data["variants"] if v["kind"] == "to-be"), ids[0])
         prop = next((v["id"] for v in data["variants"] if v["kind"] == "proposal"), ids[min(1, len(ids) - 1)])
         asset_rev = int(max(f.stat().st_mtime for f in (UI / "static").iterdir()))
-        return HTMLResponse(env.get_template("page.html").render(**data, first=ids[0], left=tobe, right=prop,
-                                                                 asset_rev=asset_rev))
+        first = ids[0] if data["variants"] else (data["sections"][0]["id"] if data["sections"] else "")
+        return HTMLResponse(env.get_template("page.html").render(**data, first=first, left=tobe, right=prop,
+                                                                 asset_rev=asset_rev, quiet=agent.quiet,
+                                                                 batch=agent.batch))
 
     async def updates(request: Request):
         async def stream():
@@ -625,7 +1227,6 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
         append_jsonl(ws / "requests.jsonl", {
             "id": uuid.uuid4().hex[:8], "at": now(), "tab": signals.get("tab"), "text": text,
             "compare": [signals.get("left"), signals.get("right")] if signals.get("cmp") else None})
-        agent.wake.set()
         bump()
         return DatastarResponse(SSE.patch_signals({"ask": "", "flash": "Надіслано агенту"}))
 
@@ -637,10 +1238,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
         lines = [{"t": str(l.get("t") or time.strftime("%M:%S")), "who": str(l.get("who") or "Them"),
                   "text": str(l.get("text") or "").strip()} for l in body.get("lines", []) if l.get("text")]
         if lines:
-            listener.recent = (listener.recent + lines)[-30:]
-            with (ws / "transcript.md").open("a", encoding="utf-8") as f:
-                f.writelines(f"[{l['t']}] {l['who']}: {l['text']}\n" for l in lines)
-            agent.heard(lines)
+            append_transcript(ws, lines)
             bump()
         return Response(f"{len(lines)} lines\n")
 
@@ -664,36 +1262,144 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
         bump()
         return DatastarResponse([])
 
+    async def choose_type(request: Request):
+        try:
+            event = mt.choose_type(request.path_params["type"], request.client.host if request.client else None)
+            await asyncio.to_thread(mt.write_type, ws, event["meeting_type"])
+        except DomainError as exc:
+            return DatastarResponse(SSE.patch_signals({"flash": str(exc)}))
+        agent.refresh()
+        pace = agent.type_pace(event["meeting_type"])
+        if pace:
+            agent.save("quiet", "batch")
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people",
+                                        "text": f"тип зустрічі → {event['meeting_type']}"})
+        bump()
+        signals = {"flash": f"Тип зустрічі: {mt.TYPES[event['meeting_type']]['label']}"}
+        if pace:
+            signals.update(quiet=agent.quiet, batch=agent.batch)
+        return DatastarResponse(SSE.patch_signals(signals))
+
+    async def mark(request: Request):
+        if not local(request):
+            return Response(status_code=403)
+        try:
+            await asyncio.to_thread(mt.mark_item, ws, request.path_params["section"], request.path_params["item"],
+                                    request.path_params["status"])
+        except DomainError as exc:
+            return DatastarResponse(SSE.patch_signals({"flash": str(exc)}))
+        bump()
+        return DatastarResponse([])
+
+    async def evidence(request: Request):
+        """An evidence file (inside the workspace or the project) as numbered text, the cited line marked."""
+        ref = request.query_params.get("ref", "")
+        roots = [ws] + ([project] if project else [])
+        view = mt.evidence_view(ref, roots)
+        if not view["link"]:
+            return Response("not inside the workspace or the project", status_code=404)
+        path = Path(ref.rsplit(":", 1)[0] if re.search(r":L?\d+$", ref) else ref).expanduser()
+        path = next((p for p in ([path] if path.is_absolute() else [r / path for r in roots]) if p.is_file()), None)
+        text = path.read_text(encoding="utf-8", errors="replace").splitlines() if path else []
+        import html as _html
+        rows = "".join(f'<tr id="L{n}"{" class=hit" if n == view["line"] else ""}><td>{n}</td>'
+                       f"<td><pre>{_html.escape(line)}</pre></td></tr>" for n, line in enumerate(text, 1))
+        return HTMLResponse(f'<!doctype html><meta charset="utf-8"><title>{_html.escape(view["text"])}</title>'
+                            '<style>body{font:13px monospace;margin:0}td{padding:0 8px;vertical-align:top}'
+                            'td:first-child{color:#888;text-align:right}pre{margin:0;white-space:pre-wrap}'
+                            '.hit{background:#fff3b0}</style>'
+                            f'<h3 style="padding:6px 8px">{_html.escape(view["text"])}</h3><table>{rows}</table>'
+                            + (f'<script>location.hash="L{view["line"]}"</script>' if view["line"] else ""))
+
+    async def mcp(request: Request):
+        host = request.client.host if request.client else None
+        if host and host not in LOCAL:
+            return Response(status_code=403)
+        session = request.headers.get("mcp-session-id")
+        if request.method == "DELETE":
+            with contextlib.suppress(DomainError):
+                agent.detach(session, "session")
+            return Response(status_code=204)
+        if request.method == "GET":
+            return Response(status_code=405, headers={"Allow": "POST, DELETE"})
+        try:
+            body = await request.json()
+        except (json.JSONDecodeError, ValueError):
+            return JSONResponse({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}},
+                                status_code=400)
+        batch = body if isinstance(body, list) else [body]
+        out = []
+        for message in batch:
+            response, session = await asyncio.to_thread(mcp_inbox.handle, message, session, host, Board)
+            if response is not None:
+                out.append(response)
+        headers = {"Mcp-Session-Id": session} if session else {}
+        if not out:
+            return Response(status_code=202, headers=headers)
+        return JSONResponse(out if isinstance(body, list) else out[0], headers=headers)
+
+    def rebuild_index():
+        indexing.update(on=True, msg="індексую…")
+        bump()
+        try:
+            event = pj.build_index(project, log=lambda m: (indexing.update(msg=m), bump()))
+            indexing["msg"] = f"індекс: {event['documents']} документів, {event['summarised']} нових описів"
+        except Exception as exc:                 # shown on the panel, the board keeps running
+            indexing["msg"] = f"індекс не зібрано: {exc}"
+        indexing["on"] = False
+        bump()
+
     async def control(request: Request):
         what = request.path_params["what"]
         msg = ""
-        if what in ("listen", "record"):
-            msg = await asyncio.to_thread(listener.start, what == "record")
-        elif what in ("unlisten", "stoprecord"):
-            await asyncio.to_thread(listener.stop, what == "stoprecord")
-        elif what == "agent-on":
-            agent.enabled = True
-            agent.wake.set()
-        elif what == "agent-off":
-            agent.enabled = False
-        elif what == "agent-stop":
-            agent.stop()
+        if not local(request):
+            return Response(status_code=403)
+        client = request.client.host if request.client else None
+        actions = {"listen": lambda: start_listening(ws, "attach", client),
+                   "record": lambda: start_listening(ws, "record", client),
+                   "unlisten": lambda: stop_listening(ws, False, client),
+                   "stoprecord": lambda: stop_listening(ws, True, client),
+                   "agent-start": lambda: start_agent(ws, "host", client, model, sources, project),
+                   "agent-kill": lambda: stop_agent(ws, client),
+                   "agent-on": lambda: set_agent_paused(ws, False, client),
+                   "agent-off": lambda: set_agent_paused(ws, True, client)}
+        if what in actions:
+            try:
+                await asyncio.to_thread(actions[what])
+            except DomainError as exc:
+                msg = str(exc)
         elif what == "agent-reset":
             agent.reset()
             msg = "Наступний запуск агента почне нову сесію"
         elif what == "agent-now":
-            agent.last_line = 0
-            agent.wake.set()
+            agent.run_now = True
+            agent.save("run_now")
+        elif what == "pace":
+            signals = await read_signals(request) or {}
+            agent.refresh()
+            agent.set_pace(signals.get("quiet"), signals.get("batch"), by_host=True)
+            agent.save("quiet", "batch", "pace_by_host")
+            bump()
+            return DatastarResponse(SSE.patch_signals({"quiet": agent.quiet, "batch": agent.batch}))
+        elif what == "detach":
+            with contextlib.suppress(DomainError):
+                agent.detach(None, "host")
+        elif what == "index":
+            if not project:
+                msg = "Проєкт не підключено (arch-meeting serve WS --project PROJECT)"
+            elif not indexing["on"]:
+                threading.Thread(target=rebuild_index, daemon=True).start()
         elif what in ("auto-on", "auto-off"):
             agent.auto = what == "auto-on"
-            agent.wake.set()
+            agent.save("auto")
         else:
             return Response(status_code=404)
         bump()
         return DatastarResponse(SSE.patch_signals({"flash": msg}) if msg else [])
 
     async def watcher():
-        async for _changes in awatch(ws, watch_filter=lambda _c, p: f"/{STATE}" not in p
+        async for _changes in awatch(ws, watch_filter=lambda _c, p: (f"/{STATE}/" not in p
+                                                                     or p.endswith((".status.json", ".pid")))
                                      and not p.endswith(("~", ".swp", "#")) and "/.#" not in p):
             bump()
 
@@ -713,21 +1419,120 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool):
               Route("/static/{name}", static), Route("/ask", ask, methods=["POST"]),
               Route("/status/{vid}/{status}", set_status, methods=["POST"]),
               Route("/control/{what}", control, methods=["POST"]), Route("/hear", hear, methods=["POST"]),
-              Route("/export", export)]
+              Route("/export", export), Route("/type/{type}", choose_type, methods=["POST"]),
+              Route("/item/{section}/{item}/{status}", mark, methods=["POST"]), Route("/evidence", evidence),
+              Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])]
     app = Starlette(routes=routes, lifespan=lifespan)
-    app.state.agent, app.state.listener = agent, listener
+    app.state.agent = agent
     return app
+
+
+def _print_events(events: list[dict]) -> None:
+    for e in events:
+        print(" ".join([e["type"], *(f"{k}={v}" for k, v in e.items() if k != "type")]))
+
+
+def agent_command(ws: Path, args, sources: list[Path], project: Path | None, settings: dict) -> int:
+    if args.run:
+        return run_agent_process(ws, args.model, sources, project, settings, args.by)
+    try:
+        if args.start:
+            events = start_agent(ws, "cli", model=args.model, sources=sources, project=project)
+        elif args.stop:
+            events = stop_agent(ws)
+        elif args.pause or args.resume:
+            events = set_agent_paused(ws, args.pause)
+        else:
+            st = read_yaml(state_dir(ws) / "agent.yaml", {})
+            st = st if isinstance(st, dict) else {}
+            processed = int(st.get("processed_until") or 0)
+            view = px.agent_view(px.snapshot(ws, "agent"), paused=bool(st.get("paused")),
+                                 waiting={"requests": len([r for r in read_jsonl(ws / "requests.jsonl")
+                                                           if r.get("id") not in set(st.get("done") or [])]),
+                                          "lines": max(0, len(read_transcript(ws)) - processed)})
+            print(f"agent: {view['agent']}" + (f"  pid {view['pid']}" if view["pid"] else "")
+                  + f"  waiting: {view['waiting']['requests']} requests, {view['waiting']['lines']} lines"
+                  + f"  log {px.paths(ws, 'agent')['log']}")
+            return 0
+    except DomainError as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 1
+    _print_events(events)
+    return 0
+
+
+def listen_command(ws: Path, args) -> int:
+    if args.run:
+        return run_listen_process(ws, args.mode)
+    try:
+        if args.attach or args.record:
+            events = start_listening(ws, "record" if args.record else "attach")
+        elif args.stop:
+            events = stop_listening(ws, args.stop_recording)
+        else:
+            view = px.listening_view(px.snapshot(ws, "listen"))
+            print(f"listen: {view['listening']}" + (f"  pid {view['pid']}" if view["pid"] else "")
+                  + (f"  line {view['cursor']}" if view["cursor"] else "")
+                  + (f"  last: {view['last']}" if view["last"] else "") + f"  log {px.paths(ws, 'listen')['log']}")
+            return 0
+    except DomainError as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 1
+    _print_events(events)
+    return 0
+
+
+def setup_command(args) -> int:
+    project = args.project.expanduser().resolve()
+    if not project.is_dir():
+        print(f"ERROR {project} is not a folder", file=sys.stderr)
+        return 1
+    if args.check:
+        try:
+            event = pj.check(project, clone=args.clone)
+        except DomainError as exc:
+            print(f"ERROR {exc}", file=sys.stderr)
+            return 1
+        for c in event["code"]:
+            print(f"code  {c['name']}: {c['path']}  ({'clone' if c['cloned'] else c['from']})")
+        t = event["tracker"] or {}
+        if t:
+            print(f"tracker {t.get('kind')} {t.get('project', '')} via {t.get('access')}: "
+                  f"{'?' if event['open_tickets'] is None else event['open_tickets']} open tickets")
+        if event["type"] == "settings/check-failed":
+            print(f"FAILED {event['reason']}", file=sys.stderr)
+            return 1
+        print("ok")
+        return 0
+    print("scanning the repository, CLIs and MCP servers…", file=sys.stderr)
+    found = pj.scan(project)
+    if args.agent:
+        print("asking a headless agent to fill the gaps…", file=sys.stderr)
+        found["agent"] = pj.agent_help(project, found)
+    d = pj.draft(found)
+    path = pj.write_draft(project, d)
+    print(path)
+    for q in d["questions"]:
+        print(f"?     {q}")
+    print(f"next: review the file, then arch-meeting setup {project} --check")
+    return 0
 
 
 # --- command line --------------------------------------------------------------------------------------------------
 
-def init_workspace(ws: Path) -> None:
-    v = ws / "variants" / "example"
-    v.mkdir(parents=True, exist_ok=True)
+def init_workspace(ws: Path, meeting_type: str = mt.DEFAULT_TYPE) -> None:
+    ws.mkdir(parents=True, exist_ok=True)
     if not (ws / "board.yaml").exists():
-        (ws / "board.yaml").write_text("title: Архітектура\nsubtitle: ''\norder: [example]\n", encoding="utf-8")
+        order = "order: [example]\n" if meeting_type == "architecture" else ""
+        (ws / "board.yaml").write_text(f"title: {mt.TYPES[meeting_type]['label']}\nsubtitle: ''\n{order}",
+                                       encoding="utf-8")
     if not (ws / "advice.yaml").exists():
         (ws / "advice.yaml").write_text("[]\n", encoding="utf-8")
+    mt.write_type(ws, meeting_type)
+    if meeting_type != "architecture":
+        return
+    v = ws / "variants" / "example"
+    v.mkdir(parents=True, exist_ok=True)
     if not (v / "variant.yaml").exists():
         (v / "variant.yaml").write_text("id: example\ntitle: Приклад\nkind: proposal\nstatus: draft\nsummary: |\n"
                                         "  Опис варіанту.\npros: []\ncons: []\nquestions: []\nsources: []\n",
@@ -748,7 +1553,29 @@ def main(argv: list[str] | None = None) -> int:
                    help="Claude model for the agent (default: sonnet, or ARCH_MEETING_MODEL)")
     s.add_argument("--source", type=Path, action="append", default=[],
                    help="read-only source folder for the agent, repeatable (default: the workspace's parent)")
-    s.add_argument("--no-agent", action="store_true", help="start with the agent paused")
+    s.add_argument("--no-agent", action="store_true", help="do not start the agent process (it may run already)")
+    s.add_argument("--project", type=Path, help="project repository with .arch-meeting-settings.yaml (default: "
+                                                 "`project` in board.yaml, else the nearest parent with the file)")
+    g = sub.add_parser("agent", help="the agent as its own process: start, stop, pause, status")
+    g.add_argument("workspace", type=Path)
+    act = g.add_mutually_exclusive_group(required=True)
+    for flag in ("--start", "--stop", "--status", "--pause", "--resume", "--run"):
+        act.add_argument(flag, action="store_true", help="the process itself (started by --start)" if flag == "--run"
+                         else None)
+    g.add_argument("--model", default=os.environ.get("ARCH_MEETING_MODEL", "sonnet"))
+    g.add_argument("--source", type=Path, action="append", default=[])
+    g.add_argument("--project", type=Path)
+    g.add_argument("--by", default="cli", help=argparse.SUPPRESS)
+    li = sub.add_parser("listen", help="listening as its own process: attach to the recording, record, stop, status")
+    li.add_argument("workspace", type=Path)
+    act = li.add_mutually_exclusive_group(required=True)
+    act.add_argument("--attach", action="store_true", help="follow the voice-to-clip recording that runs now")
+    act.add_argument("--record", action="store_true", help="start a new recording and follow it from its first line")
+    act.add_argument("--stop", action="store_true", help="stop following; the recording goes on")
+    act.add_argument("--status", action="store_true")
+    act.add_argument("--run", action="store_true", help="the process itself (started by --attach or --record)")
+    li.add_argument("--stop-recording", action="store_true", help="with --stop: end the recording too")
+    li.add_argument("--mode", default="attach", choices=["attach", "record"], help=argparse.SUPPRESS)
     c = sub.add_parser("check", help="render every diagram; exit 1 on errors")
     c.add_argument("workspace", type=Path)
     a = sub.add_parser("ask", help="queue a request for the agent of the board")
@@ -763,13 +1590,42 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("workspace", type=Path)
     e.add_argument("-o", "--output", type=Path, help="default: WORKSPACE-NAME-DATE.html next to the workspace")
     e.add_argument("--only", default="", help="comma-separated variant ids, in board order")
-    e.add_argument("--skip", default="", help="comma-separated variant ids to leave out")
+    e.add_argument("--skip", default="", help="comma-separated variant or section ids to leave out")
     e.add_argument("--include-rejected", action="store_true", help="keep variants marked rejected")
     e.add_argument("--sources", action="store_true", help="list each variant's source documents (internal paths)")
     e.add_argument("--open", action="store_true")
     i = sub.add_parser("init", help="create an empty workspace")
     i.add_argument("workspace", type=Path)
+    i.add_argument("--type", default=mt.DEFAULT_TYPE, choices=list(mt.TYPES), help="meeting type (default architecture)")
+    i.add_argument("--project", type=Path, help="the project repository the meeting is about (has its settings)")
+    u = sub.add_parser("setup", help="draft or check .arch-meeting-settings.yaml of a project repository")
+    u.add_argument("project", type=Path)
+    u.add_argument("--agent", action="store_true", help="also ask a headless agent to fill what the scan could not")
+    u.add_argument("--check", action="store_true", help="check the settings: folders, clones, the tracker answers")
+    u.add_argument("--clone", action="store_true", help="with --check: clone code folders missing on this computer")
+    x = sub.add_parser("index", help="build PROJECT/.arch-meeting/index.md, the brief given to every agent run")
+    x.add_argument("project", type=Path)
+    x.add_argument("--no-summaries", action="store_true", help="titles and headings only, no model calls")
     args = ap.parse_args(argv)
+    if args.cmd == "setup":
+        return setup_command(args)
+    if args.cmd == "index":
+        project = args.project.expanduser().resolve()
+        try:
+            event = pj.build_index(project, summaries=not args.no_summaries,
+                                   log=lambda m: print(f"  {m}", file=sys.stderr))
+        except DomainError as exc:
+            print(f"ERROR {exc}", file=sys.stderr)
+            return 1
+        print(f"{project / event['file']}: {event['documents']} documents ({event['summarised']} summarised, "
+              f"{event['reused']} reused), {event['modules']} code modules, "
+              f"{'no' if event['tickets'] is None else event['tickets']} tickets, {event['size_kb']} KB"
+              + (f", {event['shortened']} shortened" if event["shortened"] else ""))
+        for u_ in event["updated"]:
+            print(f"updated {u_}")
+        if event["warning"]:
+            print(f"WARN  {event['warning']}", file=sys.stderr)
+        return 0
     if args.cmd == "hear":
         import urllib.request
         lines = []
@@ -782,8 +1638,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     ws = args.workspace.expanduser().resolve()
     if args.cmd == "init":
-        init_workspace(ws)
-        print(ws)
+        init_workspace(ws, args.type)
+        if args.project:
+            project = args.project.expanduser().resolve()
+            text = (ws / "board.yaml").read_text(encoding="utf-8")
+            if not re.search(r"(?m)^project:", text):
+                (ws / "board.yaml").write_text(text.rstrip("\n") + f"\nproject: {project}\n", encoding="utf-8")
+        print(f"{ws}  ({args.type})")
         return 0
     if not ws.is_dir():
         ap.error(f"{ws} is not a folder (arch-meeting init {ws})")
@@ -804,11 +1665,28 @@ def main(argv: list[str] | None = None) -> int:
         append_jsonl(ws / "requests.jsonl", {"id": uuid.uuid4().hex[:8], "at": now(), "tab": args.tab,
                                              "text": args.text})
         return 0
+    if args.cmd == "listen":
+        return listen_command(ws, args)
+    board = read_yaml(ws / "board.yaml", {})
+    try:
+        project = pj.find_project(ws, args.project, board if isinstance(board, dict) else {})
+        settings = pj.read_settings(project) if project else {}
+    except DomainError as exc:
+        ap.error(str(exc))
+    sources = [p.expanduser().resolve() for p in args.source]
+    if project:
+        sources += pj.sources(project, settings)
+    sources = list(dict.fromkeys(sources)) or [ws.parent]
+    if args.cmd == "agent":
+        return agent_command(ws, args, sources, project, settings)
     import uvicorn
-    sources = [p.expanduser().resolve() for p in args.source] or [ws.parent]
-    app = make_app(ws, args.model, sources, not args.no_agent)
+    app = make_app(ws, args.model, sources, not args.no_agent, project, settings)
     url = f"http://{args.host}:{args.port}/"
     print(f"arch-meeting: {url}  workspace {ws}  agent model {args.model}  {diagrams.summary_line()}")
+    if project:
+        tools = pj.agent_tools(settings.get("tracker"))
+        print(f"project {project}  sources {len(sources)}  tracker {', '.join(tools['allowed']) or 'none'}")
+    print(f"attach a session: claude mcp add --transport http arch-meeting {url}mcp")
     if args.open:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=1)

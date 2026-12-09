@@ -1,4 +1,4 @@
-{% from "_figure.html" import figure %}<!doctype html>
+{% from "_figure.html" import figure %}{% from "_section.html" import section_items %}<!doctype html>
 <html lang="uk">
 <head>
 <meta charset="utf-8">
@@ -37,14 +37,15 @@
         {% if v.status in ('preferred', 'rejected', 'discussed') %}<span class="xst st-{{ v.status }}">{{ STATUS_LABEL[v.status] }}</span>{% endif %}
         <span class="muted small" data-show="$r{{ v.n }}">✎</span></li>
       {% endfor %}
+      {% for sec in sections %}<li><a href="#sec-{{ sec.id }}">{{ sec.title }}</a> <span class="muted small">({{ sec['items']|length }})</span></li>{% endfor %}
       <li><a href="#remarks">Загальні зауваження</a> <span class="muted small" data-show="$rg">✎</span></li>
     </ol>
-    <p class="muted small">Клік на діаграмі відкриває її на весь екран: W — по ширині, H — по висоті, P — повністю,
-      2/3 — збільшення, стрілки — гортання, Esc — закрити.</p>
+    {% if variants %}<p class="muted small">Клік на діаграмі відкриває її на весь екран: W — по ширині, H — по висоті, P — повністю,
+      2/3 — збільшення, стрілки — гортання, Esc — закрити.</p>{% endif %}
   </nav>
   <main class="xmain">
     {% if intro %}<section class="summary xintro">{{ intro }}</section>{% endif %}
-    <table class="xcat">
+    {% if variants %}<table class="xcat">
       <thead><tr><th>№</th><th>Варіант</th><th>Тип</th><th>Статус</th><th>Діаграм</th><th>Питань</th></tr></thead>
       <tbody>
       {% for v in variants %}
@@ -53,7 +54,7 @@
         <td>{{ STATUS_LABEL.get(v.status, v.status) }}</td><td>{{ v.diagrams|length }}</td><td>{{ v.questions|length }}</td></tr>
       {% endfor %}
       </tbody>
-    </table>
+    </table>{% endif %}
 
     {% for v in variants %}
     <section id="{{ v.id }}" class="variant xvariant kind-{{ v.kind }} st-{{ v.status }}">
@@ -77,6 +78,13 @@
         <label for="r{{ v.n }}">Зауваження до варіанту {{ v.n }} <span class="muted small">(посилайтеся на питання за номером, напр. {{ v.n }}.1)</span></label>
         <textarea id="r{{ v.n }}" rows="3" data-bind:r{{ v.n }} placeholder="Текст зауваження…"></textarea>
       </div>
+    </section>
+    {% endfor %}
+
+    {% for sec in sections %}
+    <section id="sec-{{ sec.id }}" class="variant xvariant xsection">
+      <h1>{{ sec.title }}</h1>
+      {{ section_items(sec) }}
     </section>
     {% endfor %}
 

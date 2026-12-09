@@ -125,6 +125,11 @@ def _cache(root: Path | None, fmt: str, source: str) -> Path | None:
         hashlib.sha256(f"{fmt}\n{source}".encode()).hexdigest() + ".svg")
 
 
+def plantuml_failed(svg: str) -> bool:
+    """PlantUML draws its errors (a missing include, a syntax error) as a picture with its version banner."""
+    return bool(re.search(r"PlantUML version \d", svg))
+
+
 def _run(fmt: str, tool: str, path: str, source: str) -> tuple[str | None, str | None]:
     """(svg, error) from one local command."""
     timeout = TIMEOUTS.get(tool, TIMEOUT)
@@ -146,11 +151,35 @@ def _run(fmt: str, tool: str, path: str, source: str) -> tuple[str | None, str |
         return None, f"{tool} took longer than {timeout} s"
     except OSError as exc:
         return None, f"{tool} could not be started: {exc}"
+    if tool == "plantuml" and (run.returncode or plantuml_failed(svg)):
+        lines = [line.strip() for line in run.stderr.splitlines() if line.strip()]
+        where = f"line {lines[1]}: " if len(lines) > 2 and lines[0] == "ERROR" and lines[1].isdigit() else ""
+        reason = lines[2] if where else next(iter(lines), f"exit code {run.returncode}")
+        return None, f"PlantUML could not read the diagram: {where}{reason}"
     if "<svg" not in svg:
         first = next((line.strip() for line in run.stderr.splitlines() if line.strip()
                       and not line.strip().startswith("at ")), f"exit code {run.returncode}")
         return None, f"{FORMATS[fmt]['name']} could not read the diagram: {first}"
     return (clean_drawio_svg(svg) if tool == "drawio" else screens.clean_svg(svg)), None
+
+
+_INCLUDE = re.compile(r"^[ \t]*!include(?:_once)?[ \t]+([^<\s][^\s!]*)[ \t]*$", re.MULTILINE)
+
+
+def inline_includes(text: str, base: Path, depth: int = 0) -> str:
+    """PlantUML gets the source on stdin or from a temporary folder, so a local ``!include _style.iuml`` is read here,
+    relative to the diagram's own folder; library includes (``<C4/C4>``), URLs and missing files stay for PlantUML."""
+    def one(m: re.Match) -> str:
+        name = m.group(1)
+        if depth > 5 or "://" in name:
+            return m.group(0)
+        path = base / name
+        try:
+            body = path.read_text(encoding="utf-8")
+        except OSError:
+            return m.group(0)
+        return inline_includes(re.sub(r"(?m)^[ \t]*@(start|end)\w*.*$", "", body), path.parent, depth + 1)
+    return _INCLUDE.sub(one, text)
 
 
 def render(fmt: str, text: str, root: Path | None) -> dict:
@@ -200,7 +229,8 @@ def render_plantuml_batch(texts: dict[str, str], root: Path | None) -> dict[str,
                 pass
             for key, file in names.items():
                 svg_file = file.with_suffix(".svg")
-                if svg_file.exists() and "<svg" in (svg := svg_file.read_text(encoding="utf-8")):
+                if svg_file.exists() and "<svg" in (svg := svg_file.read_text(encoding="utf-8")) \
+                        and not plantuml_failed(svg):
                     svg = screens.clean_svg(svg)
                     cached = _cache(root, "plantuml", missing[key])
                     if cached is not None:

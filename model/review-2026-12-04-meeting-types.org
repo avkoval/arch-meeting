@@ -1,0 +1,205 @@
+#+TITLE: Event model review — arch-meeting: meeting types, project settings, attached session
+#+DATE: 2026-12-04
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+#+consent: 2026-12-07 I am the only one
+
+Model: [[file:event-model.yaml]] (37 slices, 18 new). Browser: [[file:event-model.html]]
+(=em-browser review model/event-model.yaml --review model/review-2026-12-04-meeting-types.org --open=).
+
+Nothing of chapters /Meeting types/, /Project settings and index/ and /Attached session/ is implemented. The agent pace
+and the panel key (=set-agent-pace=, =show-agent-panel=) are built already and not committed; they are in the model so
+the model matches the code.
+
+* Changes after the first round (2026-12-07)
+
+D1–D7, D9–D11 accepted; questions 1, 2, 4, 5 decided. From Oleksii's answers:
+- /D8: the code may live in another folder./ A =code= entry can point outside the repository and carry the =repo=
+  address; =.arch-meeting-settings.local.yaml= (git-ignored) overrides paths for this computer; =setup --check --clone=
+  clones missing code into =PROJECT/.arch-meeting/repos/<name>= for the meetings, and =index= pulls those clones
+  (never the developer's own checkout). New scenarios in =check-project-settings= and =build-project-index=. D8 back
+  to =TODO= with the amendment below.
+- /Q2: export the sections./ New scenarios in =export-meeting-summary=: all sections of the type, dropped items and
+  advice left out, =--skip <section>= for one export.
+- /Q5: per-type default pace./ =meeting-types= carries a default pace per type (table below); =set-agent-pace= applies
+  it when the type is chosen, unless the host has set the pace by hand.
+- /Q1: pull./ /Q4: command line only./ No model change.
+- /Q3/ reworded below — the first wording was unclear.
+
+Approved 2026-12-07
+
+D8 accepted; Q3: architecture keeps decisions and action-items, no separate questions tab.
+Implementation follows slice by slice (=es-slice=).
+
+* What changes, in one paragraph
+
+A meeting has a type: architecture (today's board), generic, daily, feature, demo, estimate or incident. The type picks
+the board's sections (tabs next to the variant tabs, one YAML list per section) and the agent's instructions for the
+type. A meeting is linked to a project repository; the repository holds =.arch-meeting-settings.yaml= (documents, code,
+tracker, default type), drafted by =arch-meeting setup= from what it finds, optionally with a headless agent filling the
+gaps, and checked against the tracker. =arch-meeting index= writes a short brief of the project that goes into every
+run, so the agent knows what exists and opens full files when it needs them; with read access to code and tickets it
+raises /gaps/ — what is said in the meeting against what the documents, code and tickets show — with evidence. Instead
+of the headless runner, an interactive Claude Code or Codex session can attach to the board over MCP and take the inbox.
+
+* Board sections per meeting type
+
+| Type         | Sections                                                                                 | Pace (pause / lines) |
+|--------------+------------------------------------------------------------------------------------------+----------------------|
+| architecture | variants (as today), decisions, action-items                                             | 12 s / 10            |
+| generic      | agenda, decisions, action-items, risks, open-questions                                   | 8 s / 6              |
+| daily        | people (done / next / blockers), blockers, tickets (said vs tracker state), action-items | 4 s / 3              |
+| feature      | acceptance-criteria, open-questions, gaps, code-constraints, proposed-tickets, decisions  | 8 s / 6              |
+| demo         | remarks (defect / change / question), accepted, defects, action-items                    | 6 s / 4              |
+| estimate     | scope, assumptions, out-of-scope, risks, open-questions                                  | 10 s / 8             |
+| incident     | timeline, impact, causes, actions                                                        | 8 s / 6              |
+
+* Decisions built into the model — approve or change
+
+Each decision is a heading with a state: =TODO= (not reviewed), =COMMENTED= (feedback given, needs another pass),
+=ACCEPTED=, =REJECTED=. Feedback goes as text under the heading.
+
+** ACCEPTED D1 Built-in types only; one workspace has one type, changeable on the page
+Seven types ship with the tool (=agents/<type>.md= instructions + a section list). Changing the type keeps the section
+files already written. Project-specific types (a type defined in the settings file) are left for later.
+
+** ACCEPTED D2 Sections are YAML lists in the workspace, oldest first; the host sets the status
+=sections/<id>.yaml=, one item per entry: =text=, =at= (transcript time), =evidence=, =by=, =status= (open / done /
+dropped). Oldest first, unlike advice, because decisions, agenda and timeline read in the order they were said. The
+agent adds items; only the host marks them (=mark-section-item=), as with variant status. Nothing is deleted, a wrong
+item is dropped.
+
+** ACCEPTED D3 Sections are the shareable part; the agent panel stays private
+Board tabs and sections are what the customer may see on a shared screen. Advice (including /gaps/), the log, the
+transcript and agent controls stay in the agent panel, hidden with =A=. Code constraints and proposed tickets are
+sections, so the customer sees them on a feature meeting — if that is unwanted, they move to advice instead.
+
+** ACCEPTED D4 Settings file in the project repository, committed, without secrets
+=.arch-meeting-settings.yaml= in the repository root. Access to the tracker goes through the tool's own login (=glab
+auth login=, =gh auth login=, the MCP server's sign-in); =setup --check= refuses a file with a token in it.
+
+Sketch:
+#+begin_src yaml
+project: od-portal
+default_type: generic
+docs: [docs, plan]
+code:
+  - {name: portal, path: .}
+  - {name: backend, path: ../od-backend, repo: "git@gitlab.example.org:od/backend.git"}
+tracker:
+  kind: gitlab            # youtrack | gitlab | github | jira
+  project: od/portal
+  access: cli             # cli | mcp — whichever is configured or needs no extra login
+  cli: glab
+  # mcp_server: youtrack
+index:
+  max_kb: 30
+  exclude: ["**/node_modules", "*.pdf"]
+#+end_src
+
+** ACCEPTED D5 Setup = scan first, agent second, questions last
+=arch-meeting setup PROJECT= scans: git remote (host → tracker kind), ticket ids in commit messages (=ODP-41= →
+YouTrack/Jira), installed CLIs and whether they are logged in, configured MCP servers (=claude mcp list=), folders with
+=.org=, =.md=, =.docx=. =--agent= adds one headless run that reads README / CLAUDE.md / AGENTS.md and fills what the
+scan could not, writing its reason next to each value. What neither knows stays as a =# ?= question in the file. An
+existing file is never overwritten (=.new= next to it). =--check= then proves the tracker answers.
+
+** ACCEPTED D6 Tracker access: CLI when it is logged in, else MCP; both read-only
+When both are possible, the one that already works without a login wins. The headless run gets only read tools
+(=glab issue view/list=, =gh issue view/list=, the MCP server's get/search tools); creating or changing tickets is
+not allowed. Proposed tickets are written on the board (=proposed-tickets=), never created in the tracker.
+
+** ACCEPTED D7 Index in the project, git-ignored, rebuilt incrementally; summaries by a small model
+=PROJECT/.arch-meeting/index.md=, shared by every meeting of the project. One line per document (made by Haiku, only
+for changed files), headings, glossary, code modules (top folders + README first lines), open tickets (id, title,
+state, assignee). Size limit =max_kb= (default 30): past it, the oldest documents get headings only. No embeddings or
+vector search in this round: the agent greps and reads the files the brief points to.
+
+** ACCEPTED D8 The project is read-only for the agent; code may live elsewhere
+
+Web review comment: actually the project code may be in a different folder, I need to find out how to overcome this. eitehr clone project locally just for the meeting purposes this works too
+Docs and code folders are added with =--add-dir= for reading. Any edit outside the workspace is refused (Claude Code
+permission deny rules). The agent's only writes stay in the workspace.
+
+*** Amendment 2026-12-07 (code in another folder)
+Each =code= entry has a =name=, a =path= (relative to the repository, absolute, or =~=) and optionally a =repo= address.
+Paths differ between computers, so =.arch-meeting-settings.local.yaml= (git-ignored, next to the settings) maps a name
+to this computer's path: =backend: ~/work/od/backend=. A code folder missing on this computer is cloned by
+=arch-meeting setup PROJECT --check --clone= into =PROJECT/.arch-meeting/repos/<name>= (shallow, depth 1) — the "clone
+locally just for the meeting" case. =arch-meeting index= runs =git pull --ff-only= on those clones before indexing and
+never touches a checkout the developer works in (it may hold a branch or uncommitted work that the meeting should see
+as it is). Everything stays read-only for the agent.
+
+** ACCEPTED D9 New advice kind =gap= — always with evidence
+A gap is a contradiction between what is said and the documents, code or tickets. It must name at least one file
+(=path:L42=), document section or ticket, or it is refused. This is the "the code shows this is not possible" signal.
+
+** ACCEPTED D10 Attached session over MCP on the board's own server; one at a time; headless pauses
+=http://127.0.0.1:PORT/mcp= (streamable HTTP, local only). Tools: =inbox_next= (take new lines and requests, wait up
+to N s), =give_advice=, =add_section_item=, =propose_variant= / file edits as today, =mark_handled=, =board_state=.
+While a session is attached the headless runner does not start; when it detaches (or is silent for 10 min, or the
+host clicks Відключити) the requests it took but did not handle go back to the inbox and headless resumes.
+
+** ACCEPTED D11 Several boards per recording, not several agents per board
+Following one call with two purposes (e.g. architecture and feature) = two workspaces on two ports, each with its own
+cursor, type and agent session. Already works; no new slice, one scenario added to =follow-transcript=.
+
+* Open questions
+
+1. [@1]  Pull or push for the attached session? The model has /pull/ (=inbox_next= with a wait). Claude Code can also DECIDED: agree to proposal
+   receive messages pushed by an MCP server into a running session (channels); that would wake the session without a
+   polling loop, but ties the feature to Claude Code. Proposal: pull first, push later as an option.
+2. [@2]  Export: should =arch-meeting export= include sections for the other types (e.g. a daily's action items, a DECIDED: yes, daily action items makes sense for sure and may be other types too
+   demo's remarks and defects)? Not modelled yet.
+3. [@3]  /Reworded 2026-12-07./ Today an architecture board has only variant tabs: a decision is a variant's status DECIDED: agree
+   (preferred / rejected) and questions live inside each variant. The model adds three tabs after the variants:
+   /Рішення/ (decisions that are not a whole variant, e.g. "Solr stays on its own cluster"), /Доручення/ (who does
+   what by when) and /Питання/ (questions not tied to one variant). Proposal: keep /Рішення/ and /Доручення/, drop the
+   separate /Питання/ tab — per-variant questions already cover it, and general ones go to advice. Agree, or keep all
+   three, or none?
+4. [@4]  Should the setup also be available from the board (a page that shows the draft and the check), or is the DECIDED: cli enough for the setup
+   command line enough?
+5. [@5]  Per-type default pace? A daily may want 4 s / 3 lines, an architecture meeting 12 s / 10. DECIDED: good idea
+
+* Completeness check
+
+| Screen field                         | Read model        | Event attribute                                 | Source                         |
+|--------------------------------------+-------------------+-------------------------------------------------+--------------------------------|
+| meeting type, its tabs               | board-sections    | meeting/type-chosen meeting_type                | meeting/choose-type (init, page) |
+| section items, time, evidence        | board-sections    | section/item-added                              | agent run / attached session   |
+| item status                          | board-sections    | section/item-marked status                      | host                           |
+| ticket said vs tracker state         | board-sections    | section/item-added said, tracker_state          | transcript + tracker           |
+| project, tracker, index age          | project-status    | meeting/project-linked, settings/checked, index/built | link, setup --check, index |
+| gap and its evidence                 | meeting-advice    | advice/given kind gap, evidence                 | agent run / attached session   |
+| attached session, last call          | attached-session  | session/attached, inbox/taken at                | MCP client                     |
+| pause and lines                      | agent-panel       | agent/pace-set quiet, batch                     | host                           |
+| panel hidden                         | agent-panel       | — (browser storage, not an event)               | host's browser                 |
+
+Gaps, deliberately left out:
+- Hiding the panel is browser state, not an event (each browser decides for itself).
+- The section list of each type is tool data (like the template catalogue elsewhere), not events.
+- No event for editing an item's text; the host edits =sections/*.yaml= by hand and the board reloads it
+  (=push-workspace-changes=).
+
+* Review checklist
+
+- [ ] set-agent-pace (built)
+- [ ] show-agent-panel (built)
+- [ ] meeting-types
+- [ ] choose-meeting-type
+- [ ] add-section-item
+- [ ] mark-section-item
+- [ ] show-board-sections
+- [ ] draft-project-settings
+- [ ] check-project-settings
+- [ ] link-project
+- [ ] build-project-index
+- [ ] show-project-status
+- [ ] attach-session
+- [ ] take-inbox
+- [ ] mark-handled
+- [ ] detach-session
+- [ ] show-attached-session
+- [ ] run-agent-batch (new scenarios: pace, type + index, tracker read-only, project read-only, attached session)
+- [ ] give-advice (new: gap with evidence, by attached session)
+- [ ] follow-transcript (new: two boards, one recording)

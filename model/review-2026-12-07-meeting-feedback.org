@@ -1,0 +1,88 @@
+#+TITLE: Event model review — arch-meeting: lessons from the first live meeting
+#+DATE: 2026-12-07
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]] (42 slices, 5 new: =renew-agent-session=, =catch-up-transcript=, =start-meeting=,
+=set-participants=, =summarise-meeting=; new scenarios in =run-agent-batch=, =give-advice=, =meeting-types=,
+=choose-meeting-type=, =add-section-item=, =export-meeting-summary=).
+
+Source: a working session on 2026-12-07, 12:30–13:16 (=arch-meeting serve .= in a project repository), reported by
+that project's session. Reference notes were written by hand afterwards and are kept in that project.
+
+*Nothing here is implemented.* Proposals from the meeting; Oleksii decides.
+
+* What went wrong, in one paragraph
+
+From 12:39 to 13:03 every agent run (173 in a row) failed with "Prompt is too long", then twice with "No messages
+returned"; the board got no updates for 24 of the 45 minutes until a restart, and the missed part of the talk
+(≈ 09:00–33:00) never reached the board. The session overflowed because the server still ran the code that pasted the
+94 KB index into every run, at a pace of 4 s / 3 lines (183 runs). The meeting folder was the project root, so its
+files landed next to the project documents. The agent read "Them" as the customer in an internal call and named owners
+accordingly. The type was daily, so decisions had no section. Nobody got meeting notes without writing them by hand.
+
+* Decisions built into the model — approve or change
+
+Each decision is a heading with a state: =TODO= (not reviewed), =COMMENTED= (feedback given, needs another pass),
+=ACCEPTED=, =REJECTED=. Feedback goes as text under the heading.
+
+** TODO D1 "Prompt is too long" starts a new session by itself, from a short state of the meeting
+The failed run's items stay in the inbox; the next run starts a new Claude session with the instructions, the index
+(path; text once), the sections (counts and the last items) and the last 40 transcript lines. The panel says so. Other
+failures back off 15 s → 30 s → 60 s → 120 s instead of retrying every 6 s. After three renewals in a row without a good
+run the agent pauses and shows the reason (=renew-agent-session=).
+
+** TODO D2 A batch is at most 60 lines; the rest waits in order
+A batch no longer grows with every failure (80, 81, … 110 lines). Older lines go first.
+
+** TODO D3 Catch-up: missed lines are processed after recovery and after a restart
+The agent keeps =processed_until= (the last transcript line a good run saw) in =agent.yaml=. Lines after it — from an
+outage or from =transcript.md= after a restart — go to the agent in chunks of 60, oldest first, marked as catch-up
+("add only what is missing; the meeting has moved on"). Live lines that arrive meanwhile wait for the catch-up to
+finish (=catch-up-transcript=).
+
+** TODO D4 A meeting has its own folder; the project root is refused
+=arch-meeting start PROJECT [--type T] [--with "Name:side" …]= creates =PROJECT/meetings/<date>_<time>.arch-meeting/=
+(pattern =workspace:= in the settings), links the project and serves it. =arch-meeting serve PROJECT= on a folder with
+=.arch-meeting-settings.yaml= and no meeting in it is refused with the =start= command. =init= + =serve= keep working
+for any other folder (=start-meeting=).
+
+** TODO D5 Participants with their side; "Them" is never the customer by itself
+=participants: [{name, side: us | partner | customer}]= in =board.yaml=, from =start --with= or edited on the page.
+The agent takes owners from the list (or «?»); an owner who is not on the call is refused. Without a list the prompt
+says "Them is the other side of the call, not necessarily the customer". Taking the list from the calendar or Google
+Meet is left for later (open question 2) (=set-participants=).
+
+** TODO D6 Every meeting type has a decisions section; the agent suggests a better type once
+Daily, demo and incident get =decisions= too. When the talk does not fit the type (a "daily" with decisions and no
+personal updates after 20 minutes) the agent adds one advice =suggestion= naming the better type; the host switches.
+
+** TODO D7 «Підсумок зустрічі»: notes from the whole transcript, in a separate run
+A button on the board and =arch-meeting summary WS= write =PROJECT/meetings/<meeting>.org= in the structure of the
+reference notes: Метадані, Ключові висновки (TL;DR), План тем, Транскрипт за темами (with times), Рішення, Доручення,
+Відкриті питання. A separate Claude run, not the meeting session; long transcripts in chunks, then merged. Owners from
+the participants; an earlier notes file is kept (=-2= suffix). Internal by default (names, partner remarks); the
+customer version is the HTML export (=summarise-meeting=).
+
+** TODO D8 The workspace from today stays where it is
+The files written into the project repository today (=board.yaml=, =advice.yaml=, =transcript.md=, =log.jsonl=, =sections/=,
+=requests.jsonl=) are moved by hand into =meetings/2026-12-07_12.30.arch-meeting/= once D4 is implemented; no automatic
+migration.
+
+* Open questions
+
+1. [@1]  Catch-up while the meeting goes on: process the missed part first (board lags the talk by a few minutes),
+   or the live lines first and the missed part in the background? The model has missed-part-first.
+2. [@2]  Participants from the calendar (Google Calendar connector) or Meet: worth doing now, or the manual list first?
+3. [@3]  Should «Підсумок зустрічі» also run by itself when listening stops (=Зупинити запис=)?
+
+* Review checklist
+
+- [ ] renew-agent-session
+- [ ] catch-up-transcript
+- [ ] start-meeting
+- [ ] set-participants
+- [ ] summarise-meeting
+- [ ] run-agent-batch (new: batch at most 60 lines)
+- [ ] give-advice (new: suggest another type)
+- [ ] meeting-types, choose-meeting-type, add-section-item, export-meeting-summary (decisions in every type)
