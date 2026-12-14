@@ -2,10 +2,11 @@
 #+DATE: 2026-12-14
 #+OPTIONS: toc:nil num:nil ^:nil
 #+TODO: TODO COMMENTED | ACCEPTED REJECTED
+#+consent: 2026-12-14 no participants
 
-Model: [[file:event-model.yaml]]. Only D1–D3 are in the model and the code (uncommitted, 2026-12-14); everything from D4
-on is a change request, *not modelled and not implemented*. Each accepted one becomes an event-model review of its own
-(slices + scenarios) before any code.
+Model: [[file:event-model.yaml]]. The implementation of D1–D3 is in commit =77f9e18= (0.4.1). D11 also describes an existing runner behaviour.
+The recommendations below distinguish that baseline from proposed changes. Each proposed change goes through an
+event-model review (slices and scenarios) after the team accepts it and before implementation.
 
 Sources of this session (2026-12-14):
 - The log of a customer meeting: the headless agent looped on "Prompt is too long" every ~8 s; its resumed session had
@@ -25,203 +26,257 @@ Each decision is a heading with a state: =TODO= (not reviewed), =COMMENTED= (fee
 =ACCEPTED=, =REJECTED=. The agent's recommendation is the text under the heading; feedback goes below it. For the "do
 not" decisions (D13–D17, D22–D24) =ACCEPTED= means "agreed, we do not do it".
 
-* Part A — agent cost and robustness (already implemented, uncommitted)
+* Part A — agent cost and robustness (D1–D3 implemented, D4 proposed)
 
-** TODO D1 A session whose context is full is dropped; the next run starts a new session at once
+** ACCEPTED D1 A session whose context is full is dropped; the next run starts a new session at once
 *Recommendation: accept.* When =claude -p --resume= answers "Prompt is too long" (=terminal_reason: blocking_limit=), the
 runner forgets the session id; the next run starts a new session and gets the project index again. The run's requests
-and lines stay in the inbox, nothing is lost.
+and lines stay in the inbox because the headless cursor advances only on success. A failed run may already have edited the board.
 *Why:* resuming a full session can only fail again; today this looped every 8 s until someone noticed.
+*Follow-up.* Allow one immediate retry when dropping a resumed session. If the fresh prompt also exceeds the limit,
+keep the input pending, report the oversized batch or index, and apply D2. The current error branch clears the delay
+even on a fresh session. Route an ambiguous blocking-limit error through backoff unless the result identifies an oversized prompt. [[file:../arch_meeting.py::786][Runner error handling]]
 Model: =run-agent-batch= "a session whose context is full is dropped; the next run starts a new session". Code:
 [[file:../arch_meeting.py::842][arch_meeting.py:L842]] (=context_full=).
 
-** TODO D2 After a failed run the next try waits: 10 s, 20 s, … up to 5 min; «Обробити розмову зараз» skips the wait
-*Recommendation: accept.* Any other failure (API error, exit code) backs off exponentially; a successful run resets it.
-The log says how many failures in a row and when the next try is.
+** ACCEPTED D2 After a failed run the next try waits: 10 s, 20 s, … up to 5 min; «Обробити розмову зараз» skips the wait
+
+Web review comment: Makes sense to show the planned delay in UI
+*Recommendation: accept.* The runner backs off for errors it handles after launching the CLI. Success resets the delay.
+Extend the same policy to startup exceptions such as a missing CLI. The outer loop currently records those errors
+and can try again on its next wake. [[file:../arch_meeting.py::554][Runner loop]]
+For handled failures the log reports the failure count and the delay before the next try. The agent panel shows
+the planned delay and the time of the next try, next to «Обробити розмову зараз» (web review comment).
 *Why:* a persistent error (quota, network, broken CLI) otherwise burns requests and floods the log.
 Model: =run-agent-batch= "after a failed run the next try waits, longer after each failure in a row".
 
-** TODO D3 The session is replaced once its context passes =agent.max_context_k= (default 300k tokens)
-*Recommendation: accept, with 300k as the default.* After a successful run the runner reads the size of the run's last
-request from Claude Code's JSON (=usage=: input + cache read + cache creation + output). At or above the limit it closes
+** ACCEPTED D3 Rotate the session after a run reaches =agent.max_context_k= (default 300k tokens)
+
+Web review comment: Make sense to show the current limit as slider, with default to 300
+*Recommendation: accept, with 300k as the default.* After a successful run the runner reads a token estimate from the last
+entry in =usage.iterations=, falling back to top-level =usage= when iterations are absent. It sums input, cache reads,
+cache writes and output. [[file:../arch_meeting.py::847][Usage calculation]] At or above the limit it closes
 the session; the next run starts a new one and is told: "a new session for a meeting already under way; the first N
 lines of transcript.md are handled; read them and the board files when you need them". The size is in
-=agent.status.json= (=context=). Settable per project in =.arch-meeting-settings.yaml=.
-*Why:* every resumed run pays for the whole context again; the meeting above reached 1M and $80. With the cap a run
-costs at most ~300k input, so the cost per run stays flat instead of growing all meeting.
-*Trade-off:* after the switch the agent no longer remembers the conversation directly and has to look it up in the files.
-If that works well, a lower limit (150–200k) saves more — see question 1.
+=agent.status.json= (=context=). Settable per project in =.arch-meeting-settings.yaml=. The agent panel shows the
+limit as a slider, 300k by default (web review comment). Moving it changes the limit for the running meeting only;
+the settings file keeps the project's default (question 8).
+*Why:* rolling the session limits the context carried into subsequent runs. A run can make several model requests
+and can cross the threshold before it finishes. Keep 300k as the starting setting. Compare measured usage, time to
+resume and missed earlier decisions before lowering it (question 1).
 Model: =run-agent-batch= "a session past the context limit is closed after its run" and "a new session for a meeting
 under way is told where the earlier part is".
 
-** TODO D4 Show the session's context size and the meeting's cost on the agent panel
-*Recommendation: accept (small).* A line under the agent's buttons: "сесія: 184 тис. токенів з 300 · зустріч: $4.20" —
-the size from =agent.status.json= (D3), the cost as the sum of =total_cost_usd= of the meeting's runs (kept in
-=agent.yaml=).
+** ACCEPTED D4 Show the session's context size and the meeting's cost on the agent panel
+*Recommendation: show context first and collect cost per run before showing a meeting total.* The private panel
+can read =context= from =agent.status.json= and the configured threshold from settings. After rollover the runner
+sets context to zero. =last-run.json= is overwritten and =agent.yaml= stores a run counter. Verify how =total_cost_usd=
+behaves across resumed runs before summing it. Persist the incremental amount once per run, including failed runs
+that report usage. Show partial coverage for
+old meetings or missing values. [[file:../arch_meeting.py::464][Persisted fields]] · [[file:../arch_meeting.py::773][Run result]]
 *Why:* the host sees the cost growing and can press «Нова сесія» before the limit, e.g. when the topic changes. On the
 call a participant mentioned a tool that posts "how much this meeting has cost so far" every 5 minutes (call 07:32) —
 the same need.
 
 * Part B — from the copilot: adopt
 
-** TODO D5 A separate customer stage page: only the artifact being discussed
-*Recommendation: accept.* A page =/stage= (own URL, opened in the window that is shared): the diagram of the open
-variant at a readable scale, the view moves to what just changed, a quiet row of variant titles at the bottom, and a short
-caption «Зафіксовано: …» when a decision or section item lands. No advice, log, transcript, agent controls or file paths
-— by construction, not by a hidden panel. The board stays the host's page; the stage follows the tab the host opens
-(the copilot has a stage page of this kind).
+** ACCEPTED D5 A separate customer stage page: only the artifact being discussed
+*Recommendation: accept.* Give the host a separate =/stage= window to share. It displays the diagram or section
+the host selects, including in meetings with only section tabs. Keep selection stable while the host browses privately.
+Use a short caption for newly recorded items and a figure highlight for diagram updates (D14).
+Serve only the selected public fields in the HTML and update stream. Filter evidence links, source paths and render
+errors on the server. Keep the last published view when an edit is incomplete (D7).
 *Why:* today a safe screen share depends on remembering to press =A=; one miss shows the customer our advice and the
 transcript. The customer should see the picture grow, not our working board.
 
-** TODO D6 Every item carries its source lines and speaker; something only we said is a proposal until the customer agrees
-*Recommendation: accept.* Diagram changes, section items and variant changes carry =sources= (transcript line ids, with
-=Me= / =Them= from voice-to-clip's two channels). An item backed only by =Me= lines is shown as «пропозиція» (dashed, on
-the board and the stage) until a =Them= line confirms it or the host marks it agreed. The export shows only agreed items
-unless asked otherwise. (The copilot does the same: a change backed only by our side's lines becomes pending.)
+** ACCEPTED D6 Record the source of each change and how a decision was confirmed
+*Recommendation: accept.* Give transcript lines stable references and retain the recorded channel (=Me=, =Them= or unknown).
+Keep document =sources= and gap =evidence= usable for existing workspaces. Add provenance for typed requests and
+prepared diagrams as well. For decisions, record a proposal separately from explicit assent to that particular
+proposal. A customer asking a question or rejecting a proposal also produces a =Them= line. The agent may cite
+possible confirmation for the host to review. Keep agreement separate from item and variant statuses.
+Label pending proposals on the stage. Offer a confirmed-decisions summary alongside the existing discussion export,
+which also serves open questions, alternatives and older workspaces. [[file:../arch_meeting.py::380][Transcript reader]] ·
+[[file:../arch_meeting.py::333][Export selection]]
 *Why:* in a customer discussion the board must separate "the customer said" from "we suggested"; otherwise the export
 reads as if the customer agreed to our proposals. Said on the call: "Проблема в чому? Донести до замовника своє
 бачення" (call 18:19) — our proposals are the point of the meeting, so they must be visible *as* proposals.
-Exception: the solo mode (D27), where every line is ours.
+D27 covers decisions made by a solo participant.
 
-** TODO D7 A snapshot of the workspace after every agent run, and a timeline to step through them
-*Recommendation: accept.* After each run (and each host edit) the workspace is committed to a local git repository in
-=.arch-meeting/history/= (not the project's git). The board gets a timeline: step back to "what was on the screen at
-14:32", show the diff of one run, undo one run. If =arch-meeting check= fails after a run, the stage keeps showing the last
-good snapshot.
-*Why:* answers "what did the customer see", undoes a bad agent edit without hand work, and gives a replay of the meeting
-for free. The copilot records the same (snapshots per revision, every prompt) for replay and grading.
+** ACCEPTED D7 A snapshot of the workspace after every agent run, and a timeline to step through them
+*Recommendation: publish a validated revision first. Defer the git timeline and undo.* Capture a consistent copy of
+the public board fields and diagram inputs after a completed edit. Validate and render that copy before switching
+the stage to it. On failure keep the prior revision visible and give the host the error. Record which revision was
+published and which artifact was displayed. Exclude transcripts, prompts, logs, advice and process state from history.
+*Why:* a snapshot of the working directory can include unfinished agent writes and concurrent host edits. If undo is
+added, restore the selected change as a new revision, preserving later host edits and the agent's inbox cursor.
 
-** TODO D8 Two lanes: a fast one that draws, a slow one that thinks
-*Recommendation: accept, implement after D5–D7.* Fast lane: a small model (Haiku, low effort) with a hard deadline
-(~30 s) only extends the AS-IS diagram and adds section items from the new lines; a missed deadline is skipped, its lines
-go to the next run. Deep lane: the current model (Sonnet) every few minutes, or on a request, re-reads the meeting and
-writes advice, gaps and variants. Each lane has its own session and its own context limit (D3).
+** ACCEPTED D8 Two lanes: a fast one that draws, a slow one that thinks
+*Recommendation: trial two models after measuring the current runner with D9.* A fast model can propose updates to
+=as-is-live= and section items. A slower model can propose advice, gaps and variants. Keep distinct session limits and
+line cursors. Stage each batch's edits in isolation and publish through one writer that checks for intervening host
+edits. A timeout discards partial edits and leaves the batch pending. Assign each typed request to one lane.
 *Why:* speed is what keeps the customer engaged — our run of 2026-12-03 took ~7 minutes of API time; the copilot's budget
-is the first visual of a topic in ≤ 20 s (p50). The cheap model does the frequent work, so the cost also drops. The
-copilot's author named this as its one trick: "воно швидкою моделлю малює прямо на льоту, а більш розумною моделлю …
+is the first visual of a topic in ≤ 20 s (p50). Compare time to first valid visual, total usage and corrections
+on the same replay before adopting the split. Treat the proposed 30-second fast-lane deadline as an experiment.
+The copilot's author named this as its one trick: "воно швидкою моделлю малює прямо на льоту, а більш розумною моделлю …
 іде по діалогу … і перемальовує" (call 15:23).
 
-** TODO D9 Recorded meetings with expectations, to grade a change of the agent's instructions
-*Recommendation: accept, implement after D8.* A fixture = a recorded transcript + =expect.yaml= (what must appear, what
-must never appear: a rejected proposal, a number after its correction, something said later). =arch-meeting grade= replays
-the transcript through the agent at real pace and checks the snapshots (D7). Candidates: earlier recorded meetings and
-today's call (see question 5). The copilot has a grading harness of this kind.
+** ACCEPTED D9 Recorded meetings with expectations, to grade a change of the agent's instructions
+*Recommendation: establish a baseline before D8.* Start =arch-meeting grade= with a synthetic transcript and =expect.yaml=. Release
+successive prefixes into an isolated workspace, including the transcript file the agent can read. At each checkpoint,
+verify the public result against the evidence available then. Include a correction, a rejection and a delayed run.
+Use accelerated replay for content checks and recorded timings for latency comparisons. A checkpoint can capture the
+board directly while D7 is pending. Add approved, de-identified recordings later (question 5).
 *Why:* without it every change to =AGENTS.md= / =agents/*.md= or the model choice is a guess.
 
-** TODO D10 Meeting language (uk / en): recognition, diagram labels and the export
+** ACCEPTED D10 Meeting language (uk / en): recognition, diagram labels and the export
 *Recommendation: accept.* =board.yaml= =language: uk|en=, chosen at =init= and next to «Записувати і слухати»; it goes to
-voice-to-clip (whisper =-l=), to the agent (labels, items) and to the export. The board's own interface stays Ukrainian.
-*Why:* said on the call: the language to listen in must be selectable, today it is Ukrainian only (call 08:39); an
-English-speaking customer is transcribed badly with =-l uk=. In the copilot the call's language goes to the model, the
-stage and the next call of the same client.
+new voice-to-clip recordings (=--language=), to the agent (labels, items) and to the export. The board's own interface stays Ukrainian.
+*Why:* said on the call: participants asked for a language selector (call 08:39). The current launcher passes only =--meeting=,
+so recognition follows the recorder configuration. Attaching follows the existing recording and its language.
+Existing boards can retain Ukrainian output by default. Localise customer-visible export labels as well as generated
+text. [[file:../arch_meeting.py::1051][Recording launch]]
 
-** TODO D11 A late follower catches up in small batches
-*Recommendation: accept (small, check first).* When the agent starts on a meeting already under way, the heard lines go
-in batches (=CHUNK=, already 60 lines) with the newest batch first in priority for the fast lane (D8); the deep lane reads
-the whole backlog. The copilot uses 6 phrases per request.
-*Why:* a late start today sends one large prompt; with D8 the fast lane must not spend minutes on the past while the
-customer talks now.
+** ACCEPTED D11 A late follower catches up in small batches
+*Recommendation: retain the current oldest-first batching.* The headless runner already takes up to 60 pending
+transcript lines per run and advances one contiguous cursor on success. Typed requests are included in the same run.
+The attached MCP session takes all available lines through a different path. Model any live-only preview separately
+under D8. Jumping the shared cursor to recent lines would skip older evidence and can reverse a correction.
+[[file:../arch_meeting.py::752][Headless batch]] · [[file:../arch_meeting.py::609][Attached inbox]]
 
-** TODO D12 Prepare the starting picture before the meeting
+** ACCEPTED D12 Prepare the starting picture before the meeting
 *Recommendation: accept in the reduced form.* =arch-meeting prepare WS= asks the agent once, before the call, to draw the
-AS-IS from the project index (docs, code, tickets, and a =workspace.dsl= — D19) into the =as-is= variant, so the
-customer sees a picture from the first minute. No web-page capture (the copilot's preparation step opens the client's
-site in a headless browser — skip until a customer without documents comes).
+AS-IS from the project index (docs, code, tickets and the configured DSL if available, D19) into a new baseline
+with source references before the customer joins. Preserve any existing baseline on repeat runs and keep customer
+corrections in =as-is-live=. Defer the copilot's web-page capture until a meeting calls for it.
+[[file:../agents/architecture.md][Baseline and live capture rules]]
 *Why:* the first minutes of a meeting are spent drawing what we already know.
 
 * Part C — from the copilot: do not adopt
 
-** TODO D13 No clickable prototypes, screen templates, image library, themes or the Дизайн / Креслення / Міліметрівка looks
+** ACCEPTED D13 No clickable prototypes, screen templates, image library, themes or the Дизайн / Креслення / Міліметрівка looks
 *Recommendation: accept (do not do).* That is the copilot's product. For a demo or feature meeting we can later link to
 its stage page instead of copying it.
 
-** TODO D14 No animated "swarm" cursors drawing the changes; a short highlight of what changed instead
+** ACCEPTED D14 No animated "swarm" cursors drawing the changes; a short highlight of what changed instead
 *Recommendation: accept (do not do the cursors).* The cursors are costly to keep working. The audience did like the
 effect ("кльова анімація", "вау" — call 16:11–16:45), so D5 takes the cheap part: the elements that a run added or
-changed are highlighted for a few seconds (a CSS fade on the SVG nodes), and the view moves to them.
+changed are highlighted for a few seconds when stable element IDs are available. Start by highlighting the changed figure and preserve the host's zoom.
+The current template embeds the SVG as an image. [[file:../arch_meeting_ui/templates/_figure.html][Figure template]]
 
-** TODO D15 No macOS app and no echo cancellation of our own
+** ACCEPTED D15 No macOS app and no echo cancellation of our own
 *Recommendation: accept (do not do).* voice-to-clip records the microphone and the system sound as two channels on Linux.
 
-** TODO D16 No JSON-Patch document model for the board
+** ACCEPTED D16 No JSON-Patch document model for the board
 *Recommendation: accept (do not do).* Moving the workspace to one JSON document with RFC 6902 patches is a rewrite of
 the storage. Its principle — a change that does not validate is not shown — we get through D7 (the stage keeps the last
 snapshot that passes =check=).
 
-** TODO D17 No fallback to another provider (Codex) when Claude is late
-*Recommendation: accept (do not do).* A second provider brings its own access, billing and data questions. The D8
-deadline that skips and retries later is enough.
+** REJECTED D17 No fallback to another provider (Codex) when Claude is late
+#+superseded-by: D28
+
+Web review comment: Codex makes sense sometimes, for example right atm I am on company account and do not pay anymore personal, when company payment is late or some other issues appear, I am blocked, and so using Codex as alternative makes sense for me personally. Also, sometimes other agent review is very useful
+*Recommendation: accept (do not do).* A second provider brings its own access, billing and data questions. Evaluate timeout and retry behaviour in D8 using the current provider first.
 
 * Part D — C4 and Structurizr (the team's request, the DOU article)
 
-** TODO D18 C4 is the convention of the architecture meeting type
-*Recommendation: accept.* =agents/architecture.md= says: draw the system context (C1) and the containers (C2) when the
-customer is in the meeting; components (C3) only in our internal discussions or on request; never the code level (C4).
-Render through C4-PlantUML, already supported (the =c4= kind, [[file:../diagrams.py::36][diagrams.py:L36]]) — local, no
-Docker. Each variant names the level of each diagram, so a comparison puts the same levels side by side.
+** ACCEPTED D18 C4 is the convention of the architecture meeting type
+*Recommendation: accept.* Update =agents/architecture.md= to use system context (C1) and container (C2) views as the
+default in customer discussions. Use components (C3) for internal discussions or on request. Leave code-level views
+outside the meeting convention.
+Keep D2 for context and container views where it already works. C4-PlantUML is an option for =.puml= files
+when the local renderer is available. The =c4= kind is metadata. The variant loader chooses its renderer by extension.
+Name the level and system in each structural view so comparisons align. [[file:../agents/architecture.md][Architecture instructions]] · [[file:../arch_meeting.py::112][Variant loader]].
 *Why:* one shared notation for the team, and the C1/C2 zoom levels match what a customer can follow. Raised on the call
 after it was said that "the agent decides which diagram to draw": "нам як інженерам треба зрозуміти, якою мовою ми
 спілкуємось … це ми маємо розказати" (call 21:08) — the convention is the team's, not the agent's choice.
 
-** TODO D19 A project's =workspace.dsl= is the authoritative architecture for the agent
-*Recommendation: accept.* =arch-meeting setup= finds =**/workspace.dsl= (the article's =docs/architecture/workspace.dsl=)
-and puts it in the settings; =arch-meeting index= adds it to the index, above the other documents. The agent flags as a
-gap whatever is said in the meeting that contradicts it, with a link to the line.
+** ACCEPTED D19 Index the architecture DSL designated by the project
+*Recommendation: honour the project's document priorities.* Setup may suggest discovered DSLs. Let the project
+identify which model describes the current system and which describes a target. Cite the relevant file and line,
+including local include files. Compare claims about the same scope and revision before recording a gap. A proposed
+future change can differ from the current architecture by design. [[file:../project.py::94][Document priorities]]
 *Why:* the article's point — the agent needs a map, not raw text — holds for the meeting agent too; this is the cheapest
 way to use a map the project already keeps.
 
-** TODO D20 Structurizr DSL as a diagram format of a variant
+** ACCEPTED D20 Structurizr DSL as a diagram format of a variant
 *Recommendation: accept, implement when a project actually keeps a DSL.* A variant may hold one =workspace.dsl= instead
 of separate diagram files: elements defined once, the C1/C2/C3 views derived from it. The board renders it by exporting
-the views to C4-PlantUML with the Structurizr CLI and then through the existing PlantUML path. Comparing two variants
-can then show what changed in the model (elements and relationships added or removed), not only two pictures.
+the views to C4-PlantUML with the Structurizr export command and then through the existing PlantUML renderer. Start with
+static views. Semantic comparison needs stable element and relationship identifiers across variants. Interactive drill-down needs board navigation between exported views.
 *Why:* the team asked for Structurizr; one model per variant keeps the levels consistent. A participant of the call drew
 infrastructure diagrams for a customer and was looking for a place where they can be edited, maintained and handed to
-the customer, with C4 drill-down ("клікаєш, провалюєшся") (call 21:23–22:21). *Check first:* the current Structurizr
-CLI command for the PlantUML export (the products were recently merged) — question 3.
+the customer, with C4 drill-down ("клікаєш, провалюєшся") (call 21:23–22:21).
+The documented export subcommand is =export -workspace workspace.dsl -format plantuml/c4plantuml -output diagrams=.
+The distribution runs with Java 21+ or Docker. Test a pinned version on a representative project before making it an
+optional renderer (question 3). [[https://docs.structurizr.com/export][Export command]] ·
+[[https://docs.structurizr.com/getting-started/export-diagrams-as-code][Runtime and static-view limitations]]
 
-** TODO D21 After the meeting, the chosen variant becomes a proposed patch to the project's =workspace.dsl=
+** ACCEPTED D21 After the meeting, the chosen variant becomes a proposed patch to the project's =workspace.dsl=
 *Recommendation: accept, after D20.* =arch-meeting export WS --dsl= writes the difference between the project's DSL and
-the variant marked «обрано» as a patch file for the team to review and commit in the project. arch-meeting never writes
+a host-selected =preferred= variant as a patch file for the team to review and commit in the project. arch-meeting never writes
 to the project itself (it stays read-only, review 2026-12-09).
+Use the source revision captured on import. If the project has moved, show the conflict before generating a patch
+against the new revision. Preserve local includes and unrelated views. Require explicit variant selection when
+several are preferred. [[file:../agents/architecture.md][Variant statuses]]
 *Why:* the article's rule "update the map in the same commit, otherwise it starts lying" applied to meeting decisions.
 
-** TODO D22 No Structurizr server or UI inside the board
+** ACCEPTED D22 No Structurizr server or UI inside the board
 *Recommendation: accept (do not do).* =structurizr local= is a Docker / Java service; the board already redraws over SSE.
 
-** TODO D23 No manual layout (=workspace.json=) on the board
+** ACCEPTED D23 No manual layout (=workspace.json=) on the board
 *Recommendation: accept (do not do).* The board uses automatic layout; dragging blocks during a customer meeting is not
 the point. A team that wants it edits layout in their own Structurizr.
 
-** TODO D24 C4 does not replace sequence and activity diagrams
-*Recommendation: accept (do not do).* C4 shows static structure (the article's own caveat). Data flows, processes and
-what happens at runtime stay PlantUML sequence / activity / state diagrams next to the C4 views.
+** ACCEPTED D24 C4 does not replace sequence and activity diagrams
+*Recommendation: accept (do not do).* Use C4 context and container views for structural questions. Keep sequence, activity and
+state diagrams for ordered interactions, workflows and lifecycle transitions. C4 also supports dynamic views when
+the discussion follows an interaction among elements already in the model. [[https://c4model.com/diagrams/dynamic][C4 dynamic diagrams]]
 
 * Part E — new from the call
 
-** TODO D25 Post what the meeting decided into the Google Meet chat
-*Recommendation: accept in two steps.* Proposed on the call (call 07:19, 13:14).
-1. [@1]  A button «У чат зустрічі» next to a decision / section item and a summary of the last N minutes: copies a
-   short, customer-safe text (only agreed items, D6; never advice or gaps) to the clipboard, the host pastes it.
-2. [@2]  Later, if step 1 is used: post it into the Meet chat directly through the host's open browser (the same
-   approach as =org-browser-run=). The Google Meet REST API has no call to write chat messages, so there is no
-   server-side route.
+** REJECTED D25 Post what the meeting decided into the Google Meet chat
+
+Web review comment: makes no sense, I can already copy it.
+*Recommendation: start with host-reviewed clipboard text.* Proposed on the call (call 07:19, 13:14). Offer
+«Скопіювати для чату» on an agreed decision or a summary of recent agreed items (D6). Preview the exact public text,
+omit private evidence and let the host paste it into the intended conversation. Defer direct posting until a specific
+supported destination and permissions are verified. The Meet REST v2 reference lists no in-call chat send method.
+[[https://developers.google.com/workspace/meet/api/reference/rest/v2][Meet REST v2 resources]]
 *Why:* the customer gets the decisions in writing during the call, in the channel they already have open. *Never*
 automatic: a wrong item in a customer's chat cannot be taken back.
 
-** TODO D26 The export includes the editable diagram sources
-*Recommendation: accept (small).* =arch-meeting export WS --bundle= writes a zip: the HTML page plus every diagram's
-source (=.puml=, =.d2=, =.drawio=, =.dsl=) by variant. Today =--sources= only adds paths of documents.
+** ACCEPTED D26 The export includes the editable diagram sources
+*Recommendation: add an opt-in source bundle.* Have =arch-meeting export WS --bundle= build the ZIP from the HTML page and its selected diagrams,
+honouring its variant filters. Use the loader's format registry, including Graphviz and Mermaid. DSL joins it after
+D20. Preserve the relative paths of required workspace-local includes so the recipient can render the diagrams after
+unpacking. Report omitted or external dependencies. Source files can contain private comments, paths or hidden
+elements, so show the host the bundle contents for review before sharing. The current =--sources= displays document
+references. [[file:../arch_meeting.py::333][Export selection]] · [[file:../diagrams.py::22][Diagram formats]]
 *Why:* the customer or our team should be able to maintain the diagrams after the meeting (call 22:06: "щоб це можна
 було самому редагувати, підтримувати … і замовнику передати"; and in reply: "можна експортувати прямо вихідні тексти
 діаграм" — call 22:43; today only the agent's workspace has them).
 
-** TODO D27 A solo mode: think aloud about an architecture, alone
-*Recommendation: accept (small).* A meeting type =solo= («Сам із собою»): microphone only, every line is a source (D6
-off), the agent draws and records decisions as in an architecture meeting, and asks short questions in advice when
-something is unclear. Same mode in em-browser for event modelling (dictate → cards → read through).
+** ACCEPTED D27 A solo mode: think aloud about an architecture, alone
+*Recommendation: add a solo option to the architecture meeting.* Reuse its variants, sections and instructions,
+and launch voice-to-clip in microphone-only mode (=--listen=). The agent cites the speaker's lines and can ask
+clarifying questions in advice. Label decisions as the speaker's own, retaining their provenance under D6.
+An attached two-channel recording needs to keep its actual channel labels.
 *Why:* raised on the call: "поговорити в стіну і подумати про архітектуру … ти говориш, і вона генерується, і твої
-рішення фіксуються" (call 17:08–17:35). Cheap: a type file and the D6 exception.
+рішення фіксуються" (call 17:08–17:35).
+
+* Part F — from the review
+
+** ACCEPTED D28 A second agent provider (Codex), chosen by the host
+*Recommendation: accept.* Replaces D17. The agent runner gets a provider setting (=claude= | =codex=) per project in
+=.arch-meeting-settings.yaml= and per meeting at =serve=; the host switches it, never the runner on its own. The
+same workspace files, instructions and =arch-meeting check= apply to both; each provider keeps its own session and
+context limit (D3). The other provider can also be asked for a second-opinion review of a variant, written as
+advice.
+*Why:* when access to one provider is blocked (billing, quota, an outage) the meeting continues with the other; a
+review by a different model catches what the first one misses (D17 web review comment). D9 replays compare the two
+on the same meeting before either becomes a default.
 
 * Action items from the call
 
@@ -232,25 +287,23 @@ something is unclear. Same mode in em-browser for event modelling (dictate → c
 
 * Suggested order
 
-1. [@1]  D1–D4 — commit now (D4 is small).
-2. [@2]  D18, D19, D6, D27, D26 — instructions, provenance, solo mode, export bundle: small, and they change what
-   the customer sees the most.
-3. [@3]  D5, D7 — the stage and the snapshots.
-4. [@4]  D8, then D9, D11 — speed and cost, then the means to measure them.
-5. [@5]  D10, D12, D25 — language, before-the-meeting picture, decisions into the Meet chat.
-6. [@6]  D20, D21 — when a project adopts a Structurizr DSL.
+1. [@1]  D1–D3 are in 0.4.1. Model the fresh-prompt and startup-failure cases under D1–D2. Add D4 measurement.
+2. [@2]  D9 and D11 establish the single-runner baseline. D18 can proceed independently as an architecture convention.
+3. [@3]  D6 defines provenance and confirmation. Deliver D5 with the validated publication part of D7, then D14's
+   figure highlight. Revisit history and undo separately.
+4. [@4]  Trial D8 against D9 once publication is consistent. Use the measured results to decide whether to adopt it.
+   D28 uses the same D9 replays to compare the two providers.
+5. [@5]  D10 and D27 share recorder integration. D12 can start from existing sources and use D19 when available.
+   D26 can cover today's formats.
+6. [@6]  D20 and D21 follow D19 when a project supplies a maintained DSL and a representative import/export example.
 
 * Open questions
 
-1. [@1]  D3: the default limit — 300k, or lower (150–200k) from the start?
-2. [@2]  D5: should the stage show section items (decisions, questions) as well, or only diagrams?
-3. [@3]  D20: which Structurizr CLI and Java version to require; is Java (already needed by PlantUML) acceptable as
-   the only extra dependency?
-4. [@4]  D6: who may mark a proposal as agreed — only the host on the board, or also the agent when a =Them= line
-   confirms it?
-5. [@5]  D9: which recorded meetings may be used as fixtures (customer transcripts stay out of the repository, as the
-   copilot keeps its recordings out of its repository too)?
-6. [@6]  The offer to combine: share code (e.g. the copilot's stage page, its grading harness) or only ideas? Both
-   tools are Python; the copilot targets macOS and presale prototypes, ours Linux and architecture discussions.
-7. [@7]  D25: which tool posts the meeting's cost into the Meet comments (call 07:32)? Its posting route could serve
-   D25 step 2.
+1. [@1]  D3: does a 150–200k limit reduce usage while retaining earlier decisions as reliably as 300k? DECIDED: keep 300k; revisit when D4 shows measured usage
+2. [@2]  D5: which section fields should the stage show on a decisions or questions tab? DECIDED: everything except the private fields (advice, evidence, sources, transcript references)
+3. [@3]  D20: which pinned Structurizr distribution should the pilot support, and which project will supply its DSL? DECIDED: deferred until a project keeps a DSL
+4. [@4]  D6: should the host confirm each decision individually or review a batch of agent-cited confirmations? DECIDED: both should be possible
+5. [@5]  D9: which recorded meetings may be used as fixtures? DECIDED: all meetings are used locally for grading; only synthetic or de-identified ones are committed
+6. [@6]  The offer to combine: share code (the copilot's stage page, its grading harness) or only ideas? DECIDED: mostly ideas
+7. [@7]  D25: which tool posts the meeting's cost into the Meet comments (call 07:32)? DECIDED: no longer needed, D25 is rejected; to be added when a colleague sends the tool's name
+8. [@8]  D3: does moving the context-limit slider change only the running meeting, or save the value to =.arch-meeting-settings.yaml=? DECIDED: only the running meeting
