@@ -1,0 +1,14 @@
+{% from "_figure.html" import figure %}{% from "_section.html" import section_items %}
+<main id="stage" class="stage" data-revision="{{ s.revision }}">
+  {% if s.kind == "diagram" %}
+  <p class="stagehead muted">{{ s.variant }}</p>
+  {{ figure(dict(s.diagram, ok=True), 'stage', '/stage/svg/' ~ s.revision ~ '/' ~ s.diagram.key ~ '.svg', source=False,
+            cls='changed' if s.highlight else '') }}
+  {% elif s.kind == "section" %}
+  <h1>{{ s.section.title }}</h1>
+  {{ section_items(s.section) }}
+  {% if s.caption %}<div class="stagecaption">{{ s.caption }}</div>{% endif %}
+  {% else %}
+  <h1 class="stagetitle">{{ s.title }}</h1>
+  {% endif %}
+</main>

@@ -20,7 +20,7 @@
     <div class="figs">
       {% for d in v.diagrams %}
       {% set zid = v.id ~ '/' ~ d.file %}
-      {{ figure(d, zid, '/svg/' ~ d.key ~ '.svg') }}
+      {{ figure(d, zid, '/svg/' ~ d.key ~ '.svg', onstage='/stage/select/variant/' ~ v.id ~ '/' ~ d.file|urlencode) }}
       {% endfor %}
       {% if not v.diagrams %}<p class="empty">Діаграм ще немає.</p>{% endif %}
     </div>
@@ -34,7 +34,8 @@
   {% endfor %}
   {% for sec in sections %}
   <section id="v-{{ sec.id }}" class="variant section" data-show="!$cmp && $tab == '{{ sec.id }}'">
-    <header class="vhead"><h1>{{ sec.title }}{% if sec.extra %} <span class="muted small">(з попереднього типу зустрічі)</span>{% endif %}</h1></header>
+    <header class="vhead"><h1>{{ sec.title }}{% if sec.extra %} <span class="muted small">(з попереднього типу зустрічі)</span>{% endif %}</h1>
+      <button class="btn ghost sm" title="Показати цей розділ на екрані для Замовника (/stage)" data-on:click="@post('/stage/select/section/{{ sec.id }}')">На екран</button></header>
     {{ section_items(sec, board=True) }}
   </section>
   {% endfor %}

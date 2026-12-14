@@ -4,10 +4,10 @@
 #+TODO: TODO COMMENTED | ACCEPTED REJECTED
 
 Model: [[file:event-model.yaml]] (no new slices; new scenarios in =check-project-settings=, =link-project=,
-=build-project-index=). Requested 2026-12-07 by a project session on Oleksii's behalf, after that project's repository
+=build-project-index=). Requested 2026-12-07 by a project session on the owner's behalf, after that project's repository
 was reorganised into customer requirements, architecture, our documents and partner material.
 
-Implemented and tested in the same round at that request; this note is for Oleksii to accept or change.
+Implemented and tested in the same round at that request; this note is for the owner to accept or change.
 
 * What changes, in one paragraph
 

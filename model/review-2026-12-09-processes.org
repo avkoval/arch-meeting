@@ -12,7 +12,7 @@ Source: a project session on 2026-12-09 — "зробити як в em-browser: 
 транскрипцію з нуля, або не слухати взагалі". Reference: [[file:~/dev/em-browser/agent_runner.py]] (pid, status and log
 files, =start_new_session=) and [[file:~/dev/em-browser/voice.py]] (the follower writes notes, never calls the agent).
 
-*Nothing here is implemented.* Oleksii decides.
+*Nothing here is implemented.* The owner decides.
 
 Approved 2026-12-09
 

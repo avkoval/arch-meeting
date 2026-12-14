@@ -13,7 +13,7 @@ the model matches the code.
 
 * Changes after the first round (2026-12-07)
 
-D1–D7, D9–D11 accepted; questions 1, 2, 4, 5 decided. From Oleksii's answers:
+D1–D7, D9–D11 accepted; questions 1, 2, 4, 5 decided. From the reviewer's answers:
 - /D8: the code may live in another folder./ A =code= entry can point outside the repository and carry the =repo=
   address; =.arch-meeting-settings.local.yaml= (git-ignored) overrides paths for this computer; =setup --check --clone=
   clones missing code into =PROJECT/.arch-meeting/repos/<name>= for the meetings, and =index= pulls those clones

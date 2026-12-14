@@ -5,19 +5,24 @@
 {% macro section_items(sec, board=False) %}
 {% if sec.error %}<p class="err">{{ sec.error }}</p>{% endif %}
 {% if not sec.items %}<p class="empty">Поки порожньо.</p>{% endif %}
+{% if board and sec['items']|selectattr('offer')|list %}<div class="row"><button class="btn sm" data-on:click="@post('/confirm/{{ sec.id }}')">Погодити запропоновані ({{ sec['items']|selectattr('offer')|list|length }})</button></div>{% endif %}
 <ol class="items">
   {% for i in sec['items'] %}
   <li class="item s-{{ i.status }}{% if i.struck %} struck{% endif %}{% if i.mismatch %} mismatch{% endif %}">
-    <div class="itext">{% if i.at %}<span class="t">{{ i.at }}</span> {% endif %}{{ i.text }}</div>
+    <div class="itext">{% if i.at %}<span class="t">{{ i.at }}</span> {% endif %}{{ i.text }}{% if i.label %} <span class="ilabel{% if i.agreed %} agreed{% endif %}">{{ i.label }}</span>{% endif %}</div>
     {% set extra = [] %}
     {% for k, label in FIELD_LABEL.items() %}{% if i[k] and k != 'title' %}{% set _ = extra.append((label, i[k])) %}{% endif %}{% endfor %}
     {% if extra %}<div class="ifields">{% for label, value in extra %}<span><b>{{ label }}:</b> {{ value|join(', ') if value is iterable and value is not string else value }}</span>{% endfor %}</div>{% endif %}
     {% if i.flag %}<div class="iflag">⚠ {{ i.flag }}</div>{% endif %}
     {% if i.evidence %}<div class="ievidence">підстава:
       {% for e in i.evidence %}{% if board and e.link %}<a href="{{ e.href }}" target="_blank">{{ e.text }}</a>{% else %}<code>{{ e.text }}</code>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
+    {% if board and i.sources %}<div class="isources muted small">джерела: {% for s in i.sources %}{{ s.text }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
+    {% if board and i.offer %}<div class="ioffer small">можливе підтвердження: {% for s in i.offer %}{{ s.ref }} ({{ s.who or s.text }}){% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
     {% if board %}
     <div class="istatus">
       {% for st in ITEM_STATUSES %}<button class="chip{% if i.status == st %} on{% endif %} i-{{ st }}" data-on:click="@post('/item/{{ sec.id }}/{{ i.id }}/{{ st }}')">{{ ITEM_LABEL[st] }}</button>{% endfor %}
+      {% if i.label and not i.agreed %}<button class="chip agree" data-on:click="@post('/confirm/{{ sec.id }}/{{ i.id }}')">Погоджено</button>{% endif %}
+      {% if i.agreed %}<button class="chip" title="Скасувати погодження" data-on:click="@post('/unconfirm/{{ sec.id }}/{{ i.id }}')">Скасувати погодження</button>{% endif %}
       {% if i.by %}<span class="muted small">{{ i.by }}</span>{% endif %}
     </div>
     {% elif i.status == 'done' %}<div class="muted small">{{ ITEM_LABEL[i.status] }}</div>{% endif %}

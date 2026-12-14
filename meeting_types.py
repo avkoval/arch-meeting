@@ -7,6 +7,7 @@ open / done / dropped (D2). Every function here takes and returns plain data; th
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import re
 from pathlib import Path
@@ -165,9 +166,14 @@ def add_item(meeting_type: str, section: str, item: dict, existing: list[dict] |
     if SECTIONS[section].get("evidence") and not evidence:
         raise DomainError("invalid", f"an item of {section} names at least one file, document or ticket as evidence")
     stored = {"text": text}
-    for key in ("at", "by", "based_on", *SECTIONS[section].get("fields", [])):
+    for key in ("at", "by", *SECTIONS[section].get("fields", [])):
         if item.get(key) not in (None, "", []):
             stored[key] = item[key]
+    sources = refs(item.get("sources") or item.get("based_on"))        # review 2026-12-14 provenance D1
+    if sources:
+        stored["sources"] = sources
+    if section in AGREED and refs(item.get("possible_confirmation")):
+        stored["possible_confirmation"] = refs(item["possible_confirmation"])
     if evidence:
         stored["evidence"] = evidence
     stored["status"] = "open"
@@ -177,6 +183,65 @@ def add_item(meeting_type: str, section: str, item: dict, existing: list[dict] |
         stored["id"] = f"i-{int(str(stored['id']).split('-')[-1]) + 1}" if re.match(r"i-\d+$", stored["id"]) \
             else stored["id"] + "-2"
     return stored
+
+
+AGREED = ("decisions", "action-items")   # sections whose items are proposals until the host confirms them
+
+
+def refs(value) -> list[str]:
+    """Source references as strings: t-41 (a transcript line), r-7 (a request), a document or file reference."""
+    if not value:
+        return []
+    return [str(v).strip() for v in (value if isinstance(value, list) else [value]) if str(v).strip()]
+
+
+def source_view(ref: str, transcript: list[dict]) -> dict:
+    """One source as the host sees it: a transcript line with its time and channel, a request, or a document."""
+    if m := re.fullmatch(r"t-(\d+)", ref):
+        n = int(m.group(1))
+        line = transcript[n - 1] if 0 < n <= len(transcript) else {}
+        who = line.get("who") if line.get("who") in ("Me", "Them") else "unknown"
+        return {"ref": ref, "line": ref, "who": who, "t": line.get("t", ""),
+                "text": f"{line.get('t') or ref} {who}"}
+    if re.fullmatch(r"r-[\w-]+", ref):
+        return {"ref": ref, "request": ref, "text": f"запит {ref}"}
+    return {"ref": ref, "doc": ref, "text": ref}
+
+
+def confirm_items(ws: Path, section: str, items: list[str], by: str = "host", evidence: list[str] | None = None,
+                  withdraw: bool = False, client: str | None = None, at: str | None = None) -> list[dict]:
+    """decision/confirm: the host confirms decisions or action items (one or several), or withdraws a confirmation.
+    Agreement is kept on the item apart from its status (review 2026-12-14 provenance D2)."""
+    if client and client not in ("127.0.0.1", "::1", "localhost"):
+        raise DomainError("forbidden", "items are confirmed only from this computer")
+    if by != "host":
+        raise DomainError("forbidden", "only the host confirms a decision")
+    if section not in AGREED:
+        raise DomainError("invalid", "only decisions and action items are confirmed")
+    stored, error = read_section(ws, section)
+    if error:
+        raise DomainError("conflict", error)
+    by_id = {item_id(section, i): i for i in stored}
+    for item in items:
+        if item not in by_id:
+            raise DomainError("not-found", f"no item {item} in {section}")
+    at = at or datetime.datetime.now().strftime("%H:%M")
+    events = []
+    for item in items:
+        i = by_id[item]
+        i.setdefault("id", item)
+        if withdraw:
+            if i.pop("agreement", None):
+                events.append({"type": "decision/confirmation-withdrawn", "section": section, "item": item})
+        elif not i.get("agreement"):
+            proof = refs(evidence) or refs(i.get("possible_confirmation"))
+            i["agreement"] = {"by": "host", "at": at, **({"evidence": proof} if proof else {})}
+            events.append({"type": "decision/confirmed", "section": section, "item": item, "by": "host", "at": at,
+                           "evidence": proof})
+    if events:
+        (ws / "sections" / f"{section}.yaml").write_text(
+            yaml.safe_dump(stored, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
+    return events
 
 
 def append_item(ws: Path, meeting_type: str, section: str, item: dict) -> dict:
@@ -242,9 +307,12 @@ def evidence_view(ref: str, roots: list[Path]) -> dict:
     return {"text": ref, "link": False}
 
 
-def board_sections(ws: Path, meeting_type: str, roots: list[Path] | None = None) -> list[dict]:
-    """The section tabs of the meeting type with their items in the order they were said (D2)."""
+def board_sections(ws: Path, meeting_type: str, roots: list[Path] | None = None,
+                   transcript: list[dict] | None = None) -> list[dict]:
+    """The section tabs of the meeting type with their items in the order they were said (D2); decisions and action
+    items carry «пропозиція» / «погоджено HH:MM» and their sources (review 2026-12-14 provenance)."""
     roots = roots or [ws]
+    transcript = transcript or []
     spec = TYPES.get(meeting_type, TYPES[DEFAULT_TYPE])
     present = {p.stem for p in (ws / "sections").glob("*.yaml")} if (ws / "sections").is_dir() else set()
     order = [s for s in spec["sections"] if s != "variants"]
@@ -258,7 +326,14 @@ def board_sections(ws: Path, meeting_type: str, roots: list[Path] | None = None)
             view = {**i, "id": item_id(section, i), "status": status, "struck": status == "dropped",
                     "text": str(i.get("text") or i.get("title") or ""),
                     "evidence": [evidence_view(str(e), roots) for e in (i.get("evidence") or [])
-                                 if isinstance(i.get("evidence"), list)]}
+                                 if isinstance(i.get("evidence"), list)],
+                    "sources": [source_view(r, transcript) for r in refs(i.get("sources") or i.get("based_on"))],
+                    "offer": [source_view(r, transcript) for r in refs(i.get("possible_confirmation"))]
+                    if section in AGREED and not i.get("agreement") else []}
+            if section in AGREED:
+                agreed = i.get("agreement") if isinstance(i.get("agreement"), dict) else None
+                view["agreed"] = bool(agreed)
+                view["label"] = f"погоджено {agreed.get('at', '')}".strip() if agreed else "пропозиція"
             if section == "tickets" and i.get("said") and i.get("tracker_state"):
                 view["mismatch"] = not _same_state(i["said"], i["tracker_state"])
                 if view["mismatch"]:

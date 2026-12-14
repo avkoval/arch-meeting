@@ -1,0 +1,115 @@
+#+TITLE: Event model review — arch-meeting: sources and agreement, the customer stage
+#+DATE: 2026-12-14
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]]. Batch 3 of [[file:review-2026-12-14-copilot-ideas-c4.org][the 2026-12-14 decisions
+review]]: D6 (sources and agreement), D5 (the customer stage), the validated publication part of D7, and D14 (a
+highlight of what changed). The git timeline and undo of D7 stay deferred. Nothing here is implemented yet.
+
+Approved 2026-12-14
+
+* What changes, in one paragraph
+
+Every section item and variant change keeps the transcript lines (with the speaker channel, Me or Them) and requests it
+comes from. A decision the host has not confirmed is shown as «пропозиція»; the host confirms decisions one by one or
+several at once from the confirmations the agent cites, and the agent can never confirm. =arch-meeting export
+--confirmed= gives a summary of confirmed decisions only. A separate page =/stage=, opened in the window the host
+shares, shows only the view the host put there — one diagram or one section — from the last revision in which every
+diagram rendered, with public fields only; a changed diagram is highlighted for a few seconds.
+
+* Decisions built into the model — approve or change
+
+** ACCEPTED D1 Sources are transcript line references with the recorded channel; Them is not "the customer"
+*Recommendation: accept.* =t-N= is the N-th line of =transcript.md=, which only grows, so the reference is stable. The
+speaker is the channel voice-to-clip recorded: Me (our microphone), Them (the call's audio), unknown (typed lines). A
+partner or a colleague on the call is also Them, so the board shows the channel, never "замовник". The agent passes
+=based_on= today ([[file:event-model.yaml::add-section-item][add-section-item]]); the item now stores it as =sources=
+with the speaker, and =arch-meeting check= warns about an agent item without sources.
+Slices: =add-section-item= and =propose-variant= (new scenarios), =show-provenance=.
+
+** ACCEPTED D2 Only the host confirms a decision; the agent may only cite a possible confirmation
+*Recommendation: accept.* A Them line can be a question or a rejection, so the agent writes =possible_confirmation:
+[t-19]= on the item and the board offers «Погоджено» next to it. The host confirms one item, or several at once
+(«Погодити вибрані»), and can withdraw a confirmation. Agreement is stored on the item apart from its status: a
+confirmed decision can still be dropped later (question 4 of the decisions review: both ways possible).
+Slice: =confirm-decision=.
+
+** ACCEPTED D3 The proposal label applies to the =decisions= section only
+*Recommendation: accept.* Action items, blockers and questions are records of what was said, not positions the
+customer has to agree with. Labelling them «пропозиція» would mark almost everything (question 1).
+
+** ACCEPTED D4 A confirmed-decisions summary next to the discussion export
+*Recommendation: accept.* =arch-meeting export WS --confirmed= (and a board button) lists confirmed decisions that are
+not dropped, with the time they were said, and how many proposals remain; no sources, evidence or advice. The
+existing export keeps every variant and decision and marks unconfirmed decisions «пропозиція».
+Slice: =export-confirmed-decisions=.
+
+** ACCEPTED D5 =/stage= shows the view the host put there, and stays when the host browses the board
+*Recommendation: accept.* «На екран» on a diagram or a section tab writes =.arch-meeting/stage.yaml=; switching tabs
+on the board does not touch it. The stage works in meetings without variants (a daily's decisions). It is served to
+this computer only, like the board: the customer sees it through the screen share. With nothing selected it shows the
+meeting title.
+Slices: =select-stage-view=, =show-stage=.
+
+** ACCEPTED D6 The stage shows the last published revision; a revision is published only when every diagram renders
+*Recommendation: accept.* After an agent run finishes, or after a host edit, the public board is copied to
+=.arch-meeting/stage/rev-N/= and rendered. All diagrams render → the stage switches to it; any error → the stage keeps
+the previous revision and the host's panel says which file failed. Nothing is copied while a run is still writing.
+Slice: =publish-stage-revision=.
+
+** ACCEPTED D7 A revision holds public fields only
+*Recommendation: accept.* Section items without =sources= and =evidence=, variant texts, diagram sources. Never
+=transcript.md=, =requests.jsonl=, =advice.yaml=, =log.jsonl=, prompts or =.arch-meeting= state. The stage shows
+items with owners and dates (question 2 of the decisions review: everything except private fields) and never file
+paths or render errors.
+
+** ACCEPTED D8 The highlight is on the whole figure for 4 s; the host's zoom stays
+*Recommendation: accept.* Diagrams are shown as images, without stable element ids, so the changed figure is
+highlighted as a whole ([[file:../arch_meeting_ui/templates/_figure.html][_figure.html]]). Element-level highlight
+waits for stable ids (D14 of the decisions review). A redraw keeps the zoom the host set.
+Slice: =highlight-stage-changes=.
+
+** ACCEPTED D9 Revisions are kept for the whole meeting; no timeline or undo in this batch
+*Recommendation: accept.* =stage/rev-N/= folders stay in the workspace (text files, a few KB each); the record of what
+was published and shown is =stage/revision-published= and =stage/selected= in the log. The timeline and undo of D7 are
+a later batch.
+
+* Open questions
+
+1. [@1]  D3: the «пропозиція» label for =decisions= only, or for action items as well? DECIDED: both
+2. [@2]  D5: should a confirmed decision on the stage say «погоджено», or should the stage only mark proposals and show confirmed decisions without a label? DECIDED: "approved"
+3. [@3]  Grading: in accelerated replay the fixture's pause is set and lifted before any run starts, so the "delayed run" is not delayed. Should the replay let one run finish while paused lines wait (a real delay), or is checking catch-up order in recorded pace enough? DECIDED: enough
+
+* Changes after the review (2026-12-14)
+
+- Question 1 ("both"): «пропозиція» and confirmation apply to =decisions= and =action-items=; this replaces the
+  "decisions only" of D3. New scenarios in =confirm-decision=: "an action item is confirmed the same way", "items of
+  other sections carry no agreement".
+- Question 2 ("approved"): a confirmed item on the stage is labelled «погоджено» (the board's interface language).
+  =show-stage= scenario: "proposals and confirmed items are marked on the stage as on the board".
+- Question 3: no change; catch-up order is checked in recorded pace.
+
+* Completeness check
+
+- «пропозиція» / «погоджено 14:20»: from =agreement= on the item (new field, written by =decision/confirmed=).
+- «00:03:02 Me · 00:03:14 Them»: the times and channels of the cited lines, read from =transcript.md= by line number.
+  Gap: today an item stores =at= but not its lines; =sources= is new.
+- «можливе підтвердження: t-19 (Them)»: =possible_confirmation= on the item, written by the agent. Gap: the agent's
+  instructions must describe it, and the MCP =add_item= tool must accept it.
+- Stage caption «Зафіксовано: …» and the highlight: =changed= of =stage/revision-published=, computed by comparing
+  revision N with N-1 (item ids and diagram file hashes).
+- The stage needs the badge and title of a diagram: from the revision's copy of the diagram file (batch 2 headers).
+- =stage.yaml= (selected view) is new; =.arch-meeting/stage/rev-N/= is new.
+
+* Review checklist
+
+- [X] =add-section-item= — sources with speaker; check warning
+- [X] =propose-variant= — sources of a variant
+- [X] =show-provenance= — new
+- [X] =confirm-decision= — new
+- [X] =export-confirmed-decisions= — new
+- [X] =select-stage-view= — new
+- [X] =publish-stage-revision= — new
+- [X] =show-stage= — new
+- [X] =highlight-stage-changes= — new

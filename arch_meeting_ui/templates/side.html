@@ -60,6 +60,13 @@
   {% endif %}
 
   <section class="card">
+    <h2>Екран для Замовника <a class="muted small" href="/stage" target="am-stage" title="Відкрити у вікні, яке показуєте">відкрити /stage</a></h2>
+    <p class="small">{% if stage.view %}на екрані: <b>{{ stage.view.section or (stage.view.variant ~ ' / ' ~ stage.view.diagram) }}</b>{% else %}<span class="muted">нічого не вибрано — «На екран» на діаграмі чи розділі</span>{% endif %}
+      {% if stage.revision %}<span class="muted"> · версія {{ stage.revision }}</span>{% endif %}</p>
+    {% if stage.error %}<p class="err small">на екрані лишається версія {{ stage.revision }}: {{ stage.error }}</p>{% endif %}
+  </section>
+
+  <section class="card">
     <h2>Агент <span class="muted">({{ agent.model }})</span></h2>
     {% if agent.attached %}
     <p>Підключена сесія <b>{{ agent.attached.client }}</b> з {{ agent.attached.at }}{% if agent.attached.last_call %}, останній виклик {{ agent.attached.last_call }}{% endif %}</p>

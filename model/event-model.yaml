@@ -76,6 +76,18 @@ glossary:
     what it must not show yet; it may only refer to lines up to N
   replay: releasing a fixture's lines into an isolated copy of its workspace and letting the real agent runner work
     on them — accelerated (the next lines as soon as the agent is idle) or at the recorded times
+  transcript line reference: t-N, the N-th line of transcript.md; stable because the file only grows. Its speaker is
+    the recorded channel — Me (our microphone), Them (the call's audio) or unknown (typed or scripted lines)
+  sources: what a section item or a variant change comes from — transcript line references, request ids (r-7) and
+    document references; kept with the item, shown to the host, never on the stage
+  proposal (of an item): a decision or action item that the host has not confirmed; shown as «пропозиція». A Them line is not
+    an agreement by itself, since the customer may ask about or reject a proposal on the same channel
+  agreement: the host's confirmation of one decision item, with the lines that show it; kept apart from the item's
+    status (open, done, dropped)
+  stage: the page /stage that the host shares with the customer — only the view the host selected, from the last
+    published revision, with public fields only
+  stage revision: a checked copy of the public board (section items without private fields, variant texts, diagram
+    sources) made after an agent run or a host edit; published to the stage only when every diagram renders
   inbox files: requests.jsonl (requests not yet handled) and transcript.md (lines after processed_until in
     agent.yaml) — the only way requests and transcript lines reach the agent process
 chapters:
@@ -89,6 +101,8 @@ chapters:
   - {id: processes, title: Agent and listening as processes}
   - {id: c4, title: C4 convention}
   - {id: grading, title: Grading the agent}
+  - {id: provenance, title: Sources and agreement}
+  - {id: stage, title: Customer stage}
 
 screens:
   board:
@@ -523,6 +537,12 @@ slices:
                changes: [containers.d2], based_on: [t-42]}
         then: [{type: variant/proposed, variant: proposal-b, base: to-be-tz, kind: proposal, status: draft,
                 by: agent run 3, based_on: [t-42]}]
+      - name: a proposed variant keeps the lines and requests it comes from
+        given:
+          - {type: transcript/lines-received, lines: [{id: t-30, speaker: Me, text: 'Зробимо діаграму контейнерів з чергою.'}]}
+          - {type: request/added, request: r-30}
+        when: {type: variant/propose, base: as-is-live, variant: proposal-queue, based_on: [t-30, r-30]}
+        then: [{type: variant/proposed, variant: proposal-queue, sources: [{line: t-30, who: Me}, {request: r-30}]}]
       - name: an agent edit of a baseline is undone and reported
         given: [{type: workspace/variant-loaded, variant: as-is, locked: true, revision: b-1}]
         when: {type: variant/propose, edited: [as-is/containers.puml], by: agent run 4}
@@ -1044,6 +1064,20 @@ slices:
         when: {type: section/add-item, section: proposed-tickets, title: Асинхронний експорт CSV,
                description: …, links: ['#212']}
         then: [{type: section/item-added, section: proposed-tickets, item: i-7, created_in_tracker: false}]
+      - name: an item keeps the lines and requests it comes from, each line with its speaker
+        given:
+          - {type: meeting/type-chosen, meeting_type: architecture}
+          - {type: transcript/lines-received, lines: [{id: t-18, speaker: Me, text: 'Пропонуємо чергу на RabbitMQ.'},
+                                                      {id: t-19, speaker: Them, text: 'Так, домовились.'}]}
+          - {type: request/added, request: r-3, text: Зафіксуй рішення про чергу}
+        when: {type: section/add-item, section: decisions, text: Черга замовлень на RabbitMQ, based_on: [t-18, t-19, r-3]}
+        then: [{type: section/item-added, section: decisions, item: i-2,
+                sources: [{line: t-18, who: Me}, {line: t-19, who: Them}, {request: r-3}], agreement: null}]
+      - name: an agent item without sources is kept and arch-meeting check warns about it
+        given: [{type: meeting/type-chosen, meeting_type: architecture}]
+        when: {type: section/add-item, section: decisions, text: Моніторинг у Grafana, by: agent run 5}
+        then: [{type: section/item-added, section: decisions, item: i-3, sources: [],
+                check_warning: 'sections/decisions.yaml: i-3 has no sources'}]
       - name: a section that the meeting type does not have is refused
         given: [{type: meeting/type-chosen, meeting_type: daily}]
         when: {type: section/add-item, section: variants, text: x}
@@ -1336,7 +1370,7 @@ slices:
     gwt:
       - name: an interactive session connects over MCP and takes over the inbox
         given: [{type: agent/run-finished, run: 9}]
-        when: {type: session/attach, client: claude-code, name: oleksii-laptop}
+        when: {type: session/attach, client: claude-code, name: host-laptop}
         then: [{type: session/attached, session: s-1, client: claude-code, headless: paused,
                 marker: .arch-meeting/attached.yaml}]
       - name: attaching while a headless run works waits for the run to finish
@@ -1953,3 +1987,240 @@ slices:
       - name: the report holds no transcript text, only ids, numbers and the failed checks
         given: [{type: grade/checkpoint-failed, checkpoint: 2, failures: ['decisions has "Kafka…"']}]
         then: {transcript_text: absent}
+
+  # ── Sources and agreement (review 2026-12-14 D6) ────────────────────────────────────────────────────────────────
+  - id: show-provenance
+    chapter: provenance
+    type: state-view
+    screen: board
+    read_model: item-provenance
+    events: [section/item-added, decision/confirmed, decision/confirmation-withdrawn, transcript/lines-received]
+    gt:
+      - name: a decision the host has not confirmed is shown as a proposal, with its lines and speakers
+        given:
+          - {type: section/item-added, section: decisions, item: i-2, text: Черга замовлень на RabbitMQ,
+             sources: [{line: t-18, who: Me}, {line: t-19, who: Them}]}
+        then: {items: [{id: i-2, label: пропозиція, sources: '00:03:02 Me · 00:03:14 Them'}]}
+      - name: lines the agent cites as a possible confirmation are offered to the host, not counted as agreement
+        given:
+          - {type: section/item-added, section: decisions, item: i-2, possible_confirmation: [t-19]}
+        then: {items: [{id: i-2, label: пропозиція, offer: 'можливе підтвердження: t-19 (Them) · [Погоджено]'}]}
+      - name: a confirmed decision shows who confirmed it and when
+        given:
+          - {type: section/item-added, section: decisions, item: i-2}
+          - {type: decision/confirmed, section: decisions, item: i-2, by: host, at: '14:20', evidence: [t-19]}
+        then: {items: [{id: i-2, label: 'погоджено 14:20', status: open}]}
+      - name: agreement and status are separate — a confirmed decision can still be dropped later
+        given:
+          - {type: decision/confirmed, section: decisions, item: i-2}
+          - {type: section/item-marked, section: decisions, item: i-2, status: dropped}
+        then: {items: [{id: i-2, label: 'погоджено 14:20', status: dropped}]}
+      - name: Them means the call's audio, not the customer — a line from a partner on the call is still Them
+        given:
+          - {type: meeting/participants-set, participants: [{name: Партнер, side: partner}]}
+          - {type: section/item-added, section: decisions, item: i-4, sources: [{line: t-40, who: Them}]}
+        then: {items: [{id: i-4, label: пропозиція, sources: '00:06:58 Them'}]}
+
+  - id: confirm-decision
+    chapter: provenance
+    type: state-change
+    screen: board
+    command: decision/confirm
+    route: 'board: «Погоджено» on a decision item, or «Погодити вибрані» for several'
+    events: [decision/confirmed, decision/confirmation-withdrawn]
+    gwt:
+      - name: the host confirms one decision
+        given: [{type: section/item-added, section: decisions, item: i-2}]
+        when: {type: decision/confirm, section: decisions, items: [i-2], evidence: [t-19], by: host}
+        then: [{type: decision/confirmed, section: decisions, item: i-2, by: host, at: '14:20', evidence: [t-19],
+                written_to: sections/decisions.yaml}]
+      - name: the host confirms several agent-cited confirmations at once
+        given:
+          - {type: section/item-added, section: decisions, item: i-2, possible_confirmation: [t-19]}
+          - {type: section/item-added, section: decisions, item: i-5, possible_confirmation: [t-33]}
+        when: {type: decision/confirm, section: decisions, items: [i-2, i-5], by: host}
+        then: [{type: decision/confirmed, item: i-2, evidence: [t-19]}, {type: decision/confirmed, item: i-5, evidence: [t-33]}]
+      - name: an action item is confirmed the same way
+        given: [{type: section/item-added, section: action-items, item: i-3}]
+        when: {type: decision/confirm, section: action-items, items: [i-3], by: host}
+        then: [{type: decision/confirmed, section: action-items, item: i-3, by: host}]
+      - name: items of other sections carry no agreement
+        given: [{type: meeting/type-chosen, meeting_type: daily}]
+        when: {type: decision/confirm, section: blockers, items: [i-1], by: host}
+        then_error: 'invalid: only decisions and action items are confirmed'
+      - name: the host withdraws a confirmation
+        given: [{type: decision/confirmed, section: decisions, item: i-2}]
+        when: {type: decision/confirm, section: decisions, items: [i-2], withdraw: true}
+        then: [{type: decision/confirmation-withdrawn, section: decisions, item: i-2}]
+      - name: the agent cannot confirm a decision
+        given: [{type: section/item-added, section: decisions, item: i-2}]
+        when: {type: decision/confirm, section: decisions, items: [i-2], by: agent run 7}
+        then_error: 'forbidden: only the host confirms a decision'
+      - name: an unknown item is refused
+        given: []
+        when: {type: decision/confirm, section: decisions, items: [i-99], by: host}
+        then_error: 'not-found: no item i-99 in decisions'
+      - name: confirming an item that is already confirmed changes nothing
+        given: [{type: decision/confirmed, section: decisions, item: i-2}]
+        when: {type: decision/confirm, section: decisions, items: [i-2], by: host}
+        then: []
+      - name: a decision is confirmed only from this computer
+        given: [{type: section/item-added, section: decisions, item: i-2}]
+        when: {type: decision/confirm, section: decisions, items: [i-2], by: host, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: export-confirmed-decisions
+    chapter: provenance
+    type: state-view
+    screen: export
+    read_model: confirmed-decisions
+    route: 'arch-meeting export WS --confirmed; board: «Погоджені рішення»'
+    events: [section/item-added, decision/confirmed, decision/confirmation-withdrawn, section/item-marked]
+    gt:
+      - name: the summary lists confirmed decisions with the time they were said, and nothing else
+        given:
+          - {type: section/item-added, section: decisions, item: i-2, text: Черга замовлень на RabbitMQ, at: '00:03:14'}
+          - {type: section/item-added, section: decisions, item: i-3, text: Kafka не використовуємо, at: '00:02:51'}
+          - {type: decision/confirmed, section: decisions, item: i-2}
+        then: {decisions: [{text: Черга замовлень на RabbitMQ, said: '00:03:14'}], proposals: 1}
+      - name: a confirmed decision that was dropped later is left out
+        given:
+          - {type: decision/confirmed, section: decisions, item: i-2}
+          - {type: section/item-marked, section: decisions, item: i-2, status: dropped}
+        then: {decisions: []}
+      - name: the summary has no sources, evidence or advice
+        given: [{type: decision/confirmed, section: decisions, item: i-2, evidence: [t-19]}]
+        then: {sources: absent, evidence: absent, advice: absent}
+      - name: the existing discussion export still has every variant and the open questions
+        given: [{type: decision/confirmed, section: decisions, item: i-2}]
+        params: {cli: 'arch-meeting export WS'}
+        then: {variants: all, decisions: 'all, proposals marked «пропозиція»'}
+
+  # ── Customer stage (review 2026-12-14 D5, D7, D14) ──────────────────────────────────────────────────────────────
+  - id: select-stage-view
+    chapter: stage
+    type: state-change
+    screen: board
+    command: stage/select
+    route: 'board: «На екран» on a variant diagram or a section tab'
+    events: [stage/selected]
+    gwt:
+      - name: the host puts a diagram on the stage
+        given: [{type: workspace/variant-loaded, variant: proposal-queue, diagrams: [10-inside.d2]}]
+        when: {type: stage/select, variant: proposal-queue, diagram: 10-inside.d2}
+        then: [{type: stage/selected, view: {variant: proposal-queue, diagram: 10-inside.d2},
+                written_to: .arch-meeting/stage.yaml}]
+      - name: the host puts a section on the stage, also in a meeting with no variants
+        given: [{type: meeting/type-chosen, meeting_type: daily}]
+        when: {type: stage/select, section: decisions}
+        then: [{type: stage/selected, view: {section: decisions}}]
+      - name: browsing other tabs on the board does not change the stage
+        given: [{type: stage/selected, view: {variant: proposal-queue, diagram: 10-inside.d2}}]
+        when: {type: stage/select, board_tab: as-is, by: browsing}
+        then: []
+      - name: an unknown view is refused
+        given: []
+        when: {type: stage/select, variant: no-such}
+        then_error: not-found
+      - name: the stage is chosen only from this computer
+        given: []
+        when: {type: stage/select, section: decisions, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: publish-stage-revision
+    chapter: stage
+    type: automation
+    read_model: public-board
+    command: stage/publish
+    events: [stage/revision-published, stage/publish-failed]
+    gwt:
+      - name: after an agent run the public board is copied, rendered and published as a new revision
+        given:
+          - {type: agent/run-finished, run: 7}
+          - {type: stage/revision-published, revision: 3}
+        when: {type: stage/publish, after: agent run 7}
+        then: [{type: stage/revision-published, revision: 4, folder: .arch-meeting/stage/rev-4,
+                changed: [proposal-queue/10-inside.d2, decisions/i-5]}]
+      - name: a diagram that does not render keeps the last good revision on the stage and tells the host
+        given: [{type: stage/revision-published, revision: 4}]
+        when: {type: stage/publish, after: agent run 8, render: {proposal-queue/10-inside.d2: 'syntax error (line 3)'}}
+        then: [{type: stage/publish-failed, kept: 4, error: 'proposal-queue/10-inside.d2: syntax error (line 3)',
+                panel: 'на екрані лишається версія 4'}]
+      - name: an edit still being written is not published half-done
+        given: [{type: agent/run-started, run: 9}]
+        when: {type: stage/publish, files_changing: true}
+        then: []
+      - name: a revision holds only public fields
+        given: [{type: section/item-added, section: decisions, item: i-5, sources: [{line: t-33, who: Them}],
+                 evidence: ['src/x.py:L3']}]
+        when: {type: stage/publish, after: host edit}
+        then: [{type: stage/revision-published, holds: [section items without sources and evidence, variant
+                texts, diagram sources], never: [transcript.md, requests.jsonl, advice.yaml, log.jsonl, prompts,
+                .arch-meeting state]}]
+      - name: a host edit on the board is published too
+        given: [{type: section/item-marked, section: decisions, item: i-3, status: dropped}]
+        when: {type: stage/publish, after: host edit}
+        then: [{type: stage/revision-published, revision: 5}]
+
+  - id: show-stage
+    chapter: stage
+    type: state-view
+    screen: stage
+    read_model: stage-view
+    route: 'GET /stage (this computer only)'
+    events: [stage/selected, stage/revision-published, decision/confirmed]
+    gt:
+      - name: the stage shows the selected diagram from the last published revision, and nothing of the board around it
+        given:
+          - {type: stage/selected, view: {variant: proposal-queue, diagram: 10-inside.d2}}
+          - {type: stage/revision-published, revision: 4}
+        then: {shows: 'Контейнери з чергою (C2 · Портал)', revision: 4,
+               absent: [agent panel, advice, log, transcript, file paths, render errors, status buttons]}
+      - name: a section on the stage shows its items with owners and dates, proposals marked, without sources
+        given:
+          - {type: stage/selected, view: {section: action-items}}
+          - {type: section/item-added, section: action-items, item: i-3, text: Налаштувати чергу, owner: адміністратор,
+             due: '2026-12-21', sources: [{line: t-23, who: Them}]}
+        then: {items: [{text: Налаштувати чергу, owner: адміністратор, due: '2026-12-21'}], sources: absent}
+      - name: a newly recorded decision shows a short caption
+        given:
+          - {type: stage/selected, view: {section: decisions}}
+          - {type: stage/revision-published, revision: 5, changed: [decisions/i-5]}
+        then: {caption: 'Зафіксовано: Черга замовлень на RabbitMQ', caption_for_s: 6}
+      - name: proposals and confirmed items are marked on the stage as on the board
+        given:
+          - {type: stage/selected, view: {section: decisions}}
+          - {type: section/item-added, section: decisions, item: i-5, text: Черга замовлень на RabbitMQ}
+          - {type: decision/confirmed, section: decisions, item: i-5}
+          - {type: section/item-added, section: decisions, item: i-6, text: Моніторинг у Grafana}
+        then: {items: [{text: Черга замовлень на RabbitMQ, label: погоджено},
+                       {text: Моніторинг у Grafana, label: пропозиція}]}
+      - name: with nothing selected the stage shows the meeting title only
+        given: []
+        then: {shows: Обробка замовлень}
+      - name: the stage is served only to this computer
+        given: []
+        params: {client: 192.0.2.7}
+        then: {status: 403}
+
+  - id: highlight-stage-changes
+    chapter: stage
+    type: state-view
+    screen: stage
+    read_model: stage-changes
+    events: [stage/revision-published]
+    gt:
+      - name: a diagram that changed in the new revision is highlighted for a few seconds
+        given:
+          - {type: stage/selected, view: {variant: proposal-queue, diagram: 10-inside.d2}}
+          - {type: stage/revision-published, revision: 5, changed: [proposal-queue/10-inside.d2]}
+        then: {highlight: figure, for_s: 4}
+      - name: the zoom the host set stays when the diagram is redrawn
+        given:
+          - {type: stage/selected, view: {variant: proposal-queue, diagram: 10-inside.d2}, zoom: width}
+          - {type: stage/revision-published, revision: 6, changed: [proposal-queue/10-inside.d2]}
+        then: {zoom: width}
+      - name: an unchanged view is not highlighted
+        given: [{type: stage/revision-published, revision: 7, changed: [decisions/i-8]}]
+        params: {stage_view: {variant: proposal-queue, diagram: 10-inside.d2}}
+        then: {highlight: none}

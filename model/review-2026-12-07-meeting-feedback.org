@@ -10,7 +10,7 @@ Model: [[file:event-model.yaml]] (42 slices, 5 new: =renew-agent-session=, =catc
 Source: a working session on 2026-12-07, 12:30–13:16 (=arch-meeting serve .= in a project repository), reported by
 that project's session. Reference notes were written by hand afterwards and are kept in that project.
 
-*Nothing here is implemented.* Proposals from the meeting; Oleksii decides.
+*Nothing here is implemented.* Proposals from the meeting; The owner decides.
 
 * What went wrong, in one paragraph
 

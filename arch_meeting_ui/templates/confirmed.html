@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} — погоджені рішення</title>
+<style>
+{{ css|safe }}
+body { background: var(--bg, #fff); }
+.confirmed { max-width: 820px; margin: 24px auto; padding: 0 16px; }
+.confirmed li { margin: 6px 0; }
+</style>
+</head>
+<body class="export">
+<main class="confirmed">
+  <h1>{{ title }}</h1>
+  <p class="muted">Погоджені рішення · {{ generated }}</p>
+  <h2>Рішення</h2>
+  {% if summary.decisions %}<ol>{% for d in summary.decisions %}<li>{{ d.text }}{% if d.said %} <span class="muted small">({{ d.said }})</span>{% endif %}</li>{% endfor %}</ol>
+  {% else %}<p class="muted">Погоджених рішень немає.</p>{% endif %}
+  {% if summary.action_items %}<h2>Доручення</h2>
+  <ol>{% for d in summary.action_items %}<li>{{ d.text }}{% if d.owner %} — <b>{{ d.owner }}</b>{% endif %}{% if d.due %}, до {{ d.due }}{% endif %}</li>{% endfor %}</ol>{% endif %}
+  {% if summary.proposals %}<p class="muted">Ще не погоджено: {{ summary.proposals }}.</p>{% endif %}
+</main>
+</body>
+</html>

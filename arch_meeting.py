@@ -28,11 +28,13 @@ import time
 import uuid
 import webbrowser
 from pathlib import Path
+from urllib.parse import quote
 
 import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 import diagrams
+import stage
 import mcp_inbox
 import meeting_types as mt
 import processes as px
@@ -194,7 +196,7 @@ def load(ws: Path) -> dict:
         "variants": variants, "advice": advice,
         "log": read_jsonl(ws / "log.jsonl")[-60:][::-1],
         "meeting_type": meeting_type, "type_label": mt.TYPES[meeting_type]["label"],
-        "sections": mt.board_sections(ws, meeting_type, roots), "board": board,
+        "sections": mt.board_sections(ws, meeting_type, roots, read_transcript(ws)), "board": board,
     }
 
 
@@ -297,6 +299,8 @@ def check(ws: Path) -> int:
             bad += 1
             print(f"ERROR sections/{sec['error']}")
         for i in sec["items"]:
+            if sec["id"] in mt.AGREED and not i["sources"] and i.get("by") != "host":
+                print(f"WARN  sections/{sec['id']}.yaml: {i['id']} has no sources")
             if mt.SECTIONS.get(sec["id"], {}).get("evidence") and not i["evidence"]:
                 bad += 1
                 print(f"ERROR sections/{sec['id']}.yaml: {i['id']} needs evidence")
@@ -411,6 +415,35 @@ def export_html(ws: Path, only: list[str] | None = None, skip: list[str] | None 
         store_key="am-remarks:" + hashlib.sha256((title + generated).encode()).hexdigest()[:12],
         download_js=_download_js(title, generated, chosen))
     return page, warnings
+
+
+def confirmed_decisions(sections: list[dict]) -> dict:
+    """export-confirmed-decisions: confirmed, not dropped decisions and action items with the time they were said;
+    no sources, evidence or advice."""
+    out = {"decisions": [], "action_items": [], "proposals": 0}
+    for sec in sections:
+        if sec["id"] not in mt.AGREED:
+            continue
+        for i in sec["items"]:
+            if i["status"] == "dropped":
+                continue
+            if not i.get("agreed"):
+                out["proposals"] += 1
+                continue
+            row = {"text": i["text"], "said": i.get("at") or ""}
+            row.update({k: i[k] for k in ("owner", "due") if i.get(k)})
+            out["decisions" if sec["id"] == "decisions" else "action_items"].append(row)
+    return out
+
+
+def export_confirmed(ws: Path) -> str:
+    """`arch-meeting export WS --confirmed`: one page with the confirmed decisions and action items."""
+    data = load(ws)
+    board = data["board"]
+    return env.get_template("confirmed.html").render(
+        title=str(board.get("export_title") or data["title"]), summary=confirmed_decisions(data["sections"]),
+        generated=datetime.datetime.now().strftime("%d.%m.%Y %H:%M"),
+        css=(UI / "static" / "app.css").read_text(encoding="utf-8"))
 
 
 # --- the agent inbox files ---------------------------------------------------------------------------------------
@@ -773,8 +806,10 @@ class Agent:
                 f"{', comparing ' + ' vs '.join(map(str, r['compare'])) if r.get('compare') else ''}): {r['text']}"
                 for r in requests))
         if lines:
-            parts.append("New meeting transcript lines (Me = our side, Them = the customer):\n" + "\n".join(
-                f"[{l.get('t', '')}] {l.get('who', '?')}: {l.get('text', '')}" for l in lines))
+            parts.append("New meeting transcript lines (t-N = line N of transcript.md, cite it in `sources`; "
+                         "Me = our side, Them = the call's audio):\n" + "\n".join(
+                f"t-{self.processed + n} [{l.get('t', '')}] {l.get('who', '?')}: {l.get('text', '')}"
+                for n, l in enumerate(lines, 1)))
         parts.append("Do the work in the workspace files now (see your instructions), run `arch-meeting check .` if "
                      "you touched diagrams or sections, then answer with ONE short line in Ukrainian saying what you "
                      "changed.")
@@ -1284,6 +1319,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
     (state_dir(ws) / "attached.yaml").unlink(missing_ok=True)     # an MCP session does not outlive the board
     agent = Agent(ws, model, sources, bump, project=project, settings=settings, runner=False)
     indexing = {"on": False, "msg": ""}
+    stage_state = {"error": None, "seen": -1}
     startup = {"msg": ""}
     if agent_on:
         try:
@@ -1299,6 +1335,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         data["agent"] = {**a, **px.agent_view(px.snapshot(ws, "agent"), paused=not a["enabled"],
                                               waiting={"requests": a["pending"], "lines": a["heard"]})}
         data["usage"] = usage(ws, agent, px.snapshot(ws, "agent").get("status") or {})
+        data["stage"] = {"view": stage.selected(ws), "revision": stage.latest(ws)[0], "error": stage_state["error"]}
         if startup["msg"] and data["agent"]["state"] in ("none", "died"):
             data["agent"]["error"] = startup["msg"]
         data["listen"] = {**px.listening_view(px.snapshot(ws, "listen")),
@@ -1424,6 +1461,11 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         name = f"{ws.name}-{datetime.date.today().isoformat()}.html"
         return HTMLResponse(page, headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
+    async def export_confirmed_page(request: Request):
+        page = await asyncio.to_thread(export_confirmed, ws)
+        name = f"{ws.name}-рішення-{datetime.date.today().isoformat()}.html"
+        return HTMLResponse(page, headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
     async def set_status(request: Request):
         vid, status = request.path_params["vid"], request.path_params["status"]
         path = ws / "variants" / vid / "variant.yaml"
@@ -1463,6 +1505,26 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         try:
             await asyncio.to_thread(mt.mark_item, ws, request.path_params["section"], request.path_params["item"],
                                     request.path_params["status"])
+        except DomainError as exc:
+            return DatastarResponse(SSE.patch_signals({"flash": str(exc)}))
+        bump()
+        return DatastarResponse([])
+
+    async def confirm(request: Request):
+        """«Погоджено» on one item, «Погодити запропоновані» for every item with an agent-cited confirmation,
+        «Скасувати» to withdraw (review 2026-12-14 provenance D2)."""
+        if not local(request):
+            return Response(status_code=403)
+        section, item = request.path_params["section"], request.path_params.get("item")
+        withdraw = request.url.path.startswith("/unconfirm/")
+        try:
+            if item:
+                items = [item]
+            else:
+                items = [i["id"] for sec in mt.board_sections(ws, agent.meeting_type(), [ws], read_transcript(ws))
+                         if sec["id"] == section for i in sec["items"] if i["offer"]]
+            await asyncio.to_thread(mt.confirm_items, ws, section, items, "host", None, withdraw,
+                                    request.client.host if request.client else None)
         except DomainError as exc:
             return DatastarResponse(SSE.patch_signals({"flash": str(exc)}))
         bump()
@@ -1584,6 +1646,84 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         bump()
         return DatastarResponse(SSE.patch_signals({"flash": msg}) if msg else [])
 
+    def publish_stage() -> None:
+        """publish-stage-revision: after an agent run or a host edit, once the files have settled and no run is
+        writing, a checked copy of the public board goes to the stage (review 2026-12-14 provenance-stage D6)."""
+        if stage_state["seen"] == rev["n"] or px.read_status(ws, "agent").get("state") == "running":
+            return
+        touched = [p.stat().st_mtime for d in ("variants", "sections") if (ws / d).is_dir()
+                   for p in (ws / d).rglob("*") if p.is_file()]
+        if touched and time.time() - max(touched) < 1.0:
+            return                       # still being written
+        stage_state["seen"] = rev["n"]
+        data = load(ws)
+        render_all(data, ws)
+        events = stage.publish(ws, data, SVG)
+        error = next((e["error"] for e in events if e["type"] == "stage/publish-failed"), None)
+        for e in events:
+            if e["type"] == "stage/revision-published" or error != stage_state["error"]:
+                append_jsonl(ws / "log.jsonl", {"at": now(), "who": "stage", "error": bool(error), "text":
+                             f"на екрані версія {e['revision']}" if not error else f"{e['panel']}: {error}"})
+        if events and (error != stage_state["error"] or not error):
+            stage_state["error"] = error
+            bump()
+
+    async def stage_publisher():
+        while True:
+            await asyncio.sleep(1.5)
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(publish_stage)
+
+    def stage_fragment() -> str:
+        return env.get_template("stage_view.html").render(s=stage.stage_view(ws))
+
+    async def stage_page(request: Request):
+        if not local(request):
+            return Response(status_code=403)
+        return HTMLResponse(env.get_template("stage.html").render(
+            body=stage_fragment(), title=load(ws)["title"],
+            asset_rev=int(max(f.stat().st_mtime for f in (UI / "static").iterdir()))))
+
+    async def stage_updates(request: Request):
+        if not local(request):
+            return Response(status_code=403)
+
+        async def stream():
+            seen = None
+            while not closing.is_set() and not await request.is_disconnected():
+                key = (stage.latest(ws)[0], json.dumps(stage.selected(ws), sort_keys=True))
+                if key != seen:
+                    seen = key
+                    yield SSE.patch_elements(stage_fragment())
+                await asyncio.sleep(0.5)
+        return DatastarResponse(stream())
+
+    async def stage_svg(request: Request):
+        if not local(request):
+            return Response(status_code=403)
+        path = stage.svg_path(ws, request.path_params["rev"], request.path_params["key"])
+        if path is None:
+            return Response("not published", status_code=404)
+        return Response(path.read_text(encoding="utf-8"), media_type="image/svg+xml",
+                        headers={"Cache-Control": "max-age=31536000, immutable"})
+
+    async def stage_select(request: Request):
+        """«На екран» on a diagram or a section (select-stage-view)."""
+        if not local(request):
+            return Response(status_code=403)
+        pp = request.path_params
+        view = {"section": pp["sid"]} if "sid" in pp else {"variant": pp["vid"], "diagram": pp["file"]}
+        try:
+            events = await asyncio.to_thread(stage.select, ws, load(ws), view, request.client.host
+                                             if request.client else None)
+        except DomainError as exc:
+            return DatastarResponse(SSE.patch_signals({"flash": str(exc)}))
+        for e in events:
+            what = e["view"].get("section") or f"{e['view']['variant']}/{e['view']['diagram']}"
+            append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text": f"на екрані: {what}"})
+        bump()
+        return DatastarResponse(SSE.patch_signals({"flash": "Показано на екрані"}))
+
     async def watcher():
         async for _changes in awatch(ws, watch_filter=lambda _c, p: (f"/{STATE}/" not in p
                                                                      or p.endswith((".status.json", ".pid")))
@@ -1597,7 +1737,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
-        tasks = [asyncio.create_task(watcher()), asyncio.create_task(ticker())]
+        tasks = [asyncio.create_task(watcher()), asyncio.create_task(ticker()), asyncio.create_task(stage_publisher())]
         yield
         for t in tasks:
             t.cancel()
@@ -1608,9 +1748,18 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
               Route("/control/{what}", control, methods=["POST"]), Route("/hear", hear, methods=["POST"]),
               Route("/export", export), Route("/type/{type}", choose_type, methods=["POST"]),
               Route("/item/{section}/{item}/{status}", mark, methods=["POST"]), Route("/evidence", evidence),
+              Route("/confirm/{section}/{item}", confirm, methods=["POST"]),
+              Route("/confirm/{section}", confirm, methods=["POST"]),
+              Route("/unconfirm/{section}/{item}", confirm, methods=["POST"]),
+              Route("/export/confirmed", export_confirmed_page),
+              Route("/stage", stage_page), Route("/stage/updates", stage_updates),
+              Route("/stage/svg/{rev:int}/{key}.svg", stage_svg),
+              Route("/stage/select/variant/{vid}/{file}", stage_select, methods=["POST"]),
+              Route("/stage/select/section/{sid}", stage_select, methods=["POST"]),
               Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.agent = agent
+    app.state.publish_stage, app.state.bump = publish_stage, bump
     app.state.closing = closing
     return app
 
@@ -1781,6 +1930,7 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--skip", default="", help="comma-separated variant or section ids to leave out")
     e.add_argument("--include-rejected", action="store_true", help="keep variants marked rejected")
     e.add_argument("--sources", action="store_true", help="list each variant's source documents (internal paths)")
+    e.add_argument("--confirmed", action="store_true", help="only the confirmed decisions and action items")
     e.add_argument("--open", action="store_true")
     i = sub.add_parser("init", help="create an empty workspace")
     i.add_argument("workspace", type=Path)
@@ -1862,8 +2012,13 @@ def main(argv: list[str] | None = None) -> int:
         return check(ws)
     if args.cmd == "export":
         split = lambda text: [x.strip() for x in text.split(",") if x.strip()]
-        page, warnings = export_html(ws, split(args.only) or None, split(args.skip), args.include_rejected, args.sources)
-        out = (args.output or ws.parent / f"{ws.name}-{datetime.date.today().isoformat()}.html").expanduser().resolve()
+        if args.confirmed:
+            page, warnings = export_confirmed(ws), []
+        else:
+            page, warnings = export_html(ws, split(args.only) or None, split(args.skip), args.include_rejected,
+                                         args.sources)
+        name = f"{ws.name}-{'рішення-' if args.confirmed else ''}{datetime.date.today().isoformat()}.html"
+        out = (args.output or ws.parent / name).expanduser().resolve()
         out.write_text(page, encoding="utf-8")
         for w in warnings:
             print(f"WARN  {w}", file=sys.stderr)

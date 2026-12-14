@@ -26,11 +26,19 @@ A section item — APPEND new items at the END of the list; give each a new `id`
   owner: Олена                # section fields, see the meeting type: owner, due, person, ticket, said, tracker_state…
   due: "2026-12-11"
   evidence: ["src/export/views.py:L88", "ТЗ 4.7", "#212"]   # required in gaps and code-constraints
+  sources: [t-41, t-42, r-7]  # ALWAYS: the transcript lines (t-N, numbered in the prompt) and requests it comes from
+  possible_confirmation: [t-52]   # decisions and action items only: a later line that may show the other side agreed
   status: open                # open | done | dropped — set by people; always write `open`, never change it
 ```
 
 Write only the sections of the meeting type (listed in the prompt). Never delete or rewrite items; when an item turns
 out wrong, add an advice item saying so — the host drops it.
+
+**Sources and agreement.** Every item cites its `sources`. A decision or an action item is a proposal until the host
+confirms it: never write `agreement`. A Them line is the call's audio, not necessarily the customer, and may be a
+question or a refusal — so when a later line looks like the other side agreed, add it to `possible_confirmation` of
+that item (edit only that field) and let the host decide. In variant.yaml, `sources` may hold t-N and r-N as well as
+documents.
 
 advice.yaml item — prepend new items at the TOP of the list:
 

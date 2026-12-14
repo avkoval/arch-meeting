@@ -122,7 +122,7 @@ prompt = sys.stdin.read()
 counter = Path(os.environ["FAKE_DIR"]) / "runs"
 n = int(counter.read_text()) + 1 if counter.exists() else 1
 counter.write_text(str(n))
-for m in re.finditer(r"^\\[[^\\]]*\\] (?:Me|Them): .*?Рішення: (.*)$", prompt, re.M):
+for m in re.finditer(r"^(?:t-\\d+ )?\\[[^\\]]*\\] (?:Me|Them): .*?Рішення: (.*)$", prompt, re.M):
     mt.append_item(Path.cwd(), "architecture", "decisions", {"text": m.group(1), "by": "agent"})
 print(json.dumps({"result": "ok", "session_id": "s-1", "is_error": False,
                   "total_cost_usd": n * float(os.environ.get("FAKE_COST", "0.1"))}))
