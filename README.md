@@ -44,6 +44,7 @@ arch-meeting init  WS --type daily --project ~/dev/project   # types: architectu
 arch-meeting check ~/meetings/arch          # render every diagram, list the errors
 arch-meeting serve ~/meetings/arch --open   # http://127.0.0.1:8790/
 arch-meeting serve WS --model opus                   # agent model (default sonnet, or ARCH_MEETING_MODEL)
+arch-meeting serve WS --provider codex              # the agent for this meeting: claude (default) or codex
 arch-meeting serve WS --source ~/docs/project --source ~/other/docs   # read-only folders for the agent
 arch-meeting serve WS --project ~/dev/project       # default: board.yaml `project`, else the nearest parent with settings
 arch-meeting ask WS "запропонуй варіант без брокера" --tab proposal  # request from the terminal
@@ -101,6 +102,12 @@ On the page:
 - The agent keeps one Claude session for the meeting (in `.arch-meeting/agent.yaml`), so it remembers what was said.
   **Нова сесія** resets it; past `agent.max_context_k` (300k tokens) the runner starts a new session itself, to keep
   the cost of each run down.
+- **Claude Code or Codex.** The panel switch «Claude | Codex», `serve --provider` or `agent.provider` in the project
+  settings choose the agent; the runner never switches by itself when one fails. Each keeps its own session. Codex
+  runs in its `workspace-write` sandbox (writes only in the workspace, no network, so no tracker), with its own
+  configured model (`agent.codex_model` to override); its runs are counted in tokens, not dollars.
+- **Друга думка** next to «Надіслати» asks the other agent (or, without it, Claude with a stronger model —
+  `agent.second_opinion`) to read the open variant once; up to five findings appear in the advice.
 
 - **Your own session instead of the headless agent:** `claude mcp add --transport http arch-meeting
   http://127.0.0.1:8790/mcp`, then ask Claude Code to follow the board (`inbox_next` → act → `mark_handled`). While it is

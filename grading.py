@@ -32,6 +32,7 @@ from meeting_types import DomainError
 
 TIMEOUT = 300           # seconds per checkpoint (D9)
 MAX_COST = 30.0         # dollars; about 10× a synthetic grade (review 2026-12-14-c4-grading, question 3)
+MAX_TOKENS = 20_000_000  # for a provider that reports no cost (Codex; review 2026-12-14-lanes-provider D4)
 
 
 # --- start-grade -------------------------------------------------------------------------------------------------
@@ -73,11 +74,14 @@ def load_fixture(folder: Path) -> dict:
 
 
 def start(folder: Path, pace: str = "accelerated", model: str | None = "sonnet", max_cost: float = MAX_COST,
-          tmp: Path | None = None) -> tuple[dict, dict]:
+          tmp: Path | None = None, provider: str = "claude", max_tokens: int = MAX_TOKENS) -> tuple[dict, dict]:
     """grade/start: the fixture checked, its seed copied to an isolated workspace. Returns (event, fixture)."""
+    import providers as pv
     fixture = load_fixture(folder)
-    if not shutil.which("claude"):
-        raise DomainError("not-found", "Claude Code (claude) not found")
+    if provider not in pv.PROVIDERS:
+        raise DomainError("invalid", "provider must be claude or codex")
+    if not shutil.which(provider):
+        raise DomainError("not-found", f"{pv.NAMES[provider]} not found")
     import arch_meeting
     root = Path(tempfile.mkdtemp(prefix="arch-meeting-grade-", dir=tmp))
     ws = root / "ws"
@@ -90,7 +94,7 @@ def start(folder: Path, pace: str = "accelerated", model: str | None = "sonnet",
     (ws / "requests.jsonl").unlink(missing_ok=True)
     grade = f"g-{datetime.datetime.now():%Y-%m-%d-%H%M%S}"
     event = {"type": "grade/started", "grade": grade, "fixture": fixture["name"], "pace": pace, "model": model,
-             "max_cost_usd": max_cost, "workspace": str(ws), "lines": len(fixture["lines"]),
+             "provider": provider, "max_cost_usd": max_cost, "max_tokens": max_tokens, "workspace": str(ws), "lines": len(fixture["lines"]),
              "requests": len(fixture["requests"]), "checkpoints": len(fixture["checkpoints"]),
              "project": "none", "tracker": "none"}
     return event, fixture
@@ -169,12 +173,22 @@ def replay(event: dict, fixture: dict, agent, clock=time.monotonic, sleep=time.s
     requests = {int(r["at_line"]): r for r in fixture["requests"]}
     t0, released = clock(), 0
     before = _diagram_times(ws)
-    result = {**{k: event[k] for k in ("grade", "fixture", "pace", "model", "max_cost_usd", "workspace")},
+    result = {**{k: event.get(k) for k in ("grade", "fixture", "pace", "model", "provider", "max_cost_usd",
+                                            "max_tokens", "workspace")},
               "checkpoints": [], "planned": len(cps), "latency": [], "first_visual_s": None, "stopped": None}
     watch: list[dict] = []
 
     def cost() -> float:
         return sum(r.get("cost_usd") or 0 for r in _runs(ws))
+
+    def over() -> str | None:
+        """The grade's limit: dollars, or tokens for a provider that reports no cost."""
+        spent, used = cost(), tokens(_runs(ws))
+        if spent > event["max_cost_usd"]:
+            return f"cost ${spent:.2f} is past --max-cost ${event['max_cost_usd']:g}"
+        if event.get("max_tokens") and used > event["max_tokens"]:
+            return f"tokens {used / 1e6:.1f}M are past --max-tokens {event['max_tokens'] / 1e6:g}M"
+        return None
 
     def look():
         if result["first_visual_s"] is None and _diagram_times(ws) != before:
@@ -222,24 +236,28 @@ def replay(event: dict, fixture: dict, agent, clock=time.monotonic, sleep=time.s
         sleep(poll)
         while not idle():
             look()
-            if cost() > event["max_cost_usd"]:
+            if over():
                 break
             if clock() > deadline:
                 timed_out = True
                 break
             sleep(poll)
         look()
-        spent = cost()
-        if spent > event["max_cost_usd"]:
-            result["stopped"] = f"cost ${spent:.2f} is past --max-cost ${event['max_cost_usd']:g}"
+        if stopped := over():
+            result["stopped"] = stopped
             break
         failures = check(board(ws), cp)
         result["checkpoints"].append({"checkpoint": number, "after_line": int(cp["after_line"]),
                                       "passed": not failures, "failures": failures, "timed_out": timed_out})
     agent.stop()
-    result["runs"] = [{k: r.get(k) for k in ("run", "seconds", "cost_usd", "error")} for r in _runs(ws)]
+    result["runs"] = [{k: r.get(k) for k in ("run", "seconds", "cost_usd", "tokens", "error")} for r in _runs(ws)]
     result["seconds"] = round(clock() - t0)
     return result
+
+
+def tokens(runs: list[dict]) -> int:
+    return sum((r["tokens"].get("input") or 0) + (r["tokens"].get("output") or 0)
+               for r in runs if isinstance(r.get("tokens"), dict))
 
 
 # --- show-grade-report -------------------------------------------------------------------------------------------
@@ -247,16 +265,24 @@ def replay(event: dict, fixture: dict, agent, clock=time.monotonic, sleep=time.s
 def summary(result: dict) -> dict:
     """The report's numbers: checkpoints passed, runs, agent seconds, cost, exit code."""
     cps = result["checkpoints"]
+    if isinstance(cps, int):          # a report saved before 0.8.0: the summary had replaced the list
+        cps = [{"passed": i < (result.get("passed") or 0)} for i in range(cps)]
     passed = sum(c["passed"] for c in cps)
     total = result.get("planned") or len(cps)
     runs = result.get("runs") or []
     seconds = sum(r.get("seconds") or 0 for r in runs)
     cost = sum(r.get("cost_usd") or 0 for r in runs)
-    line = (f"{result['fixture']} · {result.get('model') or 'default'} · {passed}/{total} checkpoints · "
-            f"{len(runs)} runs · {seconds:.0f} s · ${cost:.2f}")
+    used = tokens(runs)
+    known = any(r.get("cost_usd") is not None for r in runs) or not used
+    spent = f"${cost:.2f}" if known else f"{used / 1e6:.1f}M tokens"
+    who = f"codex · {result.get('model') or 'codex default'}" if result.get("provider") == "codex" \
+        else result.get("model") or "default"
+    line = (f"{result['fixture']} · {who} · {passed}/{total} checkpoints · "
+            f"{len(runs)} runs · {seconds:.0f} s · {spent}")
     if result.get("stopped"):
         line += f" · stopped: {result['stopped']}"
     return {"summary": line, "passed": passed, "checkpoints": total, "seconds": seconds, "cost_usd": round(cost, 6),
+            "cost": spent, "tokens": used,
             "first_visual_s": result.get("first_visual_s"),
             "exit_code": 0 if passed == total and not result.get("stopped") else 1}
 
@@ -264,7 +290,9 @@ def summary(result: dict) -> dict:
 def save(result: dict, folder: Path) -> Path:
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{result['grade']}.json"
-    path.write_text(json.dumps({**result, **summary(result)}, ensure_ascii=False, indent=1), encoding="utf-8")
+    s = summary(result)
+    s["checkpoints_passed"] = f"{s.pop('passed')}/{s.pop('checkpoints')}"    # the result keeps its checkpoint list
+    path.write_text(json.dumps({**result, **s}, ensure_ascii=False, indent=1), encoding="utf-8")
     return path
 
 
@@ -273,20 +301,24 @@ def compare(reports: list[dict]) -> list[dict]:
     rows = []
     for r in reports:
         s = summary(r)
-        rows.append({"grade": r["grade"], "model": r.get("model") or "default",
-                     "checkpoints": f"{s['passed']}/{s['checkpoints']}", "seconds": round(s["seconds"]),
-                     "cost": f"${s['cost_usd']:.2f}"})
+        rows.append({"grade": r["grade"], "provider": r.get("provider") or "claude",
+                     "model": r.get("model") or ("codex default" if r.get("provider") == "codex" else "default"),
+                     "checkpoints": f"{s['passed']}/{s['checkpoints']}", "first visual": r.get("first_visual_s"),
+                     "seconds": round(s["seconds"]), "cost": s["cost"]})
     return rows
 
 
-def run(folder: Path, pace: str, model: str | None, max_cost: float, out: Path) -> int:
+def run(folder: Path, pace: str, model: str | None, max_cost: float, out: Path, provider: str = "claude",
+        max_tokens: int = MAX_TOKENS) -> int:
     """The CLI: start, replay with a real agent runner, save and print the report."""
     import arch_meeting
-    event, fixture = start(folder, pace, model, max_cost)
+    event, fixture = start(folder, pace, model, max_cost, provider=provider, max_tokens=max_tokens)
     print(f"grade {event['grade']}: {event['fixture']}, {event['lines']} lines, {event['checkpoints']} checkpoints, "
-          f"{pace}, model {model or 'default'}, max ${max_cost:g}\nworkspace {event['workspace']}", flush=True)
+          f"{pace}, {provider}, model {model or 'default'}, max ${max_cost:g}\nworkspace {event['workspace']}",
+          flush=True)
+    settings = {"agent": {"provider": provider, **({"codex_model": model} if provider == "codex" and model else {})}}
     agent = arch_meeting.Agent(Path(event["workspace"]), model, [], lambda: None, enabled=True, runner=True,
-                               settings={})
+                               settings=settings)
     result = replay(event, fixture, agent)
     path = save(result, out)
     s = summary(result)

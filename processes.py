@@ -112,11 +112,16 @@ def usage_view(runs: list[dict], total_runs: int, context: int, limit_k: int, se
     text = (f"сесія: {round(context / 1000)} тис. токенів з {limit_k}" if session and context
             else "сесія: нова")
     costs = [r["cost_usd"] for r in runs if r.get("cost_usd") is not None]
+    tokens = sum((r["tokens"].get("input") or 0) + (r["tokens"].get("output") or 0)
+                 for r in runs if r.get("provider") == "codex" and isinstance(r.get("tokens"), dict))
     meeting = None
     if costs:
-        total, covered = sum(costs), max(total_runs, len(runs))
+        codex_runs = sum(r.get("provider") == "codex" for r in runs)
+        total, covered = sum(costs), max(total_runs, len(runs)) - codex_runs
         meeting = (f"зустріч: ${total:.2f}" if len(costs) >= covered
                    else f"зустріч: від ${total:.2f} ({len(costs)} з {covered} запусків)")
+    if tokens:                      # Codex reports tokens, not dollars (review lanes-provider D4)
+        meeting = f"{meeting + ' + ' if meeting else 'зустріч: '}codex {round(tokens / 1000)} тис. токенів"
     return {"session": text, "meeting": meeting, "slider": {"value": limit_k, "from": low, "to": high, "step": step}}
 
 
@@ -161,12 +166,14 @@ def _reason(log_tail: str | None) -> str:
     return lines[-1] if lines else "причина невідома"
 
 
-def agent_view(snap: dict, paused: bool = False, waiting: dict | None = None) -> dict:
+def agent_view(snap: dict, paused: bool = False, waiting: dict | None = None, provider: str | None = None,
+               offer: str | None = None) -> dict:
     """What the panel says about the agent process. snap: pid record (pid, at), alive, status (agent.status.json),
-    log_tail."""
+    log_tail; provider in force and the other one to offer when it is installed (review lanes-provider D1)."""
     waiting = waiting or {"requests": 0, "lines": 0}
     rec, status = snap.get("record"), snap.get("status") or {}
-    base = {"waiting": waiting, "pid": None, "state": "none", "running": False, "error": status.get("error")}
+    base = {"waiting": waiting, "pid": None, "state": "none", "running": False, "error": status.get("error"),
+            "provider_switch": {"value": provider or "claude", "offer": offer}}
     if rec and not snap.get("alive"):
         return {**base, "state": "died", "agent": f"агент зупинився: {_reason(snap.get('log_tail'))}",
                 "buttons": ["Запустити агента"]}
@@ -181,7 +188,8 @@ def agent_view(snap: dict, paused: bool = False, waiting: dict | None = None) ->
     if running:
         text += f" · запуск {status.get('run')} триває"
     elif status.get("fails") and status.get("next_try_at"):     # after failed runs: when the next try starts (D4)
-        text = f"невдалих запусків підряд: {status['fails']} · наступна спроба о {status['next_try_at'][-8:]}"
+        text = (f"{provider + ' · ' if provider else ''}невдалих запусків підряд: {status['fails']} · "
+                f"наступна спроба о {status['next_try_at'][-8:]}")
         buttons = ["Обробити розмову зараз", *buttons]
     elif status.get("last"):
         text += f" · останній запуск {_hhmm(status['last'])}"

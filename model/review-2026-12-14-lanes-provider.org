@@ -1,0 +1,168 @@
+#+TITLE: Event model review — arch-meeting: agent providers (Codex) and two lanes
+#+DATE: 2026-12-14
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]]. Batch 4 of [[file:review-2026-12-14-copilot-ideas-c4.org][the 2026-12-14 decisions
+review]]: D28 (a second agent provider, Codex, chosen by the host) and D8 (two lanes: a fast one that draws, a slow one
+that thinks). Both are measured with the grading of D9 against the baseline grade =g-2026-12-14-191035= (order-queue,
+sonnet, 4/4 checkpoints, 4 runs, 114 s, $0.51, first visual 30 s). Nothing here is implemented yet.
+
+Approved 2026-12-14
+
+* What changes, in one paragraph
+
+The host chooses the agent provider — Claude Code or Codex — per project or per meeting; the runner never switches by
+itself, and each provider keeps its own session. The host can ask the other provider for a second opinion on a
+variant; its findings are written as advice. Separately, as a trial that is off by default, the runner can work in
+two lanes: a fast model with a 30-second deadline draws =as-is-live= and section items, a deeper model writes advice,
+gaps and proposals at its own pace. Each lane works in its own copy of the workspace, and one writer moves a finished
+run's edits into the workspace only when nobody changed those files meanwhile. The grade report gains provider,
+lanes, redraws and tokens, so both changes are compared with the baseline before either becomes a default.
+
+* Decisions built into the model — approve or change
+
+** ACCEPTED D1 The provider is chosen by the host, never by the runner
+*Recommendation: accept.* =agent.provider= in the project settings is the default; the panel switch «Агент — Claude |
+Codex» and =arch-meeting serve --provider codex= set it for the meeting in =.arch-meeting/agent.yaml=. A run under way
+finishes with the provider it started with. After failures the runner keeps its provider and waits as today; the
+log and the panel offer the switch. A provider that is not installed cannot be chosen.
+Slices: [[file:event-model.yaml::choose-agent-provider][choose-agent-provider]],
+[[file:event-model.yaml::run-provider-batch][run-provider-batch]] (blocked provider),
+[[file:event-model.yaml::show-agent-process][show-agent-process]] (new scenario).
+
+** ACCEPTED D2 A Codex run gets the same inbox, prompt, instructions and check; its sandbox keeps the project read-only
+*Recommendation: accept.* =codex exec --json --sandbox workspace-write --cd <workspace>= (=… resume <id>= for a
+resumed run). =AGENTS.md= and =agents/<type>.md= go with every run through Codex's developer-instructions setting,
+so a change of meeting type reaches a resumed session as it does with Claude. The sandbox lets Codex write only in
+the workspace and read everything else, which is the read-only rule for the project and the sources. The sandbox has
+no network, so the tracker CLI does not work; the prompt says so (question 1).
+Slice: [[file:event-model.yaml::run-provider-batch][run-provider-batch]].
+
+** ACCEPTED D3 Each provider keeps its own session; after a switch the session is told what the other one handled
+*Recommendation: accept.* =agent.yaml= keeps one session per provider. Switching back resumes the old session when it
+is under the context limit, and the prompt names the line range the other provider handled (the board files have the
+result), the same way a new session is told about a meeting under way. The context-limit slider applies to whichever
+provider runs; a full Codex context window drops its session as "Prompt is too long" does for Claude.
+
+** ACCEPTED D4 Codex runs are counted in tokens; a grade with Codex stops at a token limit
+*Recommendation: accept.* Codex reports tokens (input, cached, output), not dollars. =runs.jsonl= records the tokens
+and =cost_usd: null=; the panel shows «зустріч: $1.40 + codex 54 тис. токенів». A grade with a provider that reports
+no cost stops at =--max-tokens= (20M by default) instead of =--max-cost= (question 2).
+Slices: [[file:event-model.yaml::show-agent-usage][show-agent-usage]], [[file:event-model.yaml::replay-meeting][replay-meeting]] (new scenarios).
+
+** ACCEPTED D5 A second opinion is one read-only run of the other provider; the runner writes its findings as advice
+*Recommendation: accept.* «Друга думка (Codex)» on the panel asks about the open variant; the request goes through
+=requests.jsonl=, so the agent process runs it, beside the meeting's runs. The reviewer has a one-off session, read
+tools only (Claude: Read, Glob, Grep; Codex: the read-only sandbox), and answers with ranked findings as JSON. The
+runner writes at most five as advice about the variant, by «codex · друга думка». The meeting's session and line
+cursor do not move. An answer without findings writes nothing and is logged.
+Slices: [[file:event-model.yaml::ask-second-opinion][ask-second-opinion]],
+[[file:event-model.yaml::run-second-opinion][run-second-opinion]].
+
+** ACCEPTED D6 Two lanes are a trial: off by default, switched on the panel, in the settings or for a grade
+*Recommendation: accept.* «Лінії — одна | дві» on the panel, =agent.lanes= in the project settings, =arch-meeting
+grade --lanes two=. Defaults: Claude draws with haiku and thinks with opus; Codex uses its configured model at low and
+high reasoning effort. The draw lane has a 30 s deadline (10–120) and the pace quiet 4 s / 3 lines; the think lane
+quiet 20 s / 30 lines and the usual 300 s timeout. Each lane has its own session, context limit and line cursor.
+With one lane the runner is the one it is today.
+Slices: [[file:event-model.yaml::set-agent-lanes][set-agent-lanes]], [[file:event-model.yaml::run-lane-batch][run-lane-batch]].
+
+** ACCEPTED D7 Each lane works in its own copy; one writer publishes file by file and never overwrites a newer file
+*Recommendation: accept.* A lane's runs work in =.arch-meeting/lanes/<lane>/ws=, synced from the workspace before
+each run. The folder is the same every run because a Claude Code session can be resumed only from the folder it was
+started in. When a run finishes, the writer compares each file the run changed with the version the copy started
+from. If the workspace file is still that version, the file is written whole and at once. If the host (or the other
+lane) changed it meanwhile, nothing of that run is published, its items go back to the inbox and the next run starts
+at once from a fresh copy. The edits of a failed, stopped or late run never reach the workspace.
+Slice: [[file:event-model.yaml::publish-lane-edits][publish-lane-edits]].
+
+** ACCEPTED D8 The lanes write different parts of the board
+*Recommendation: accept.* The draw lane writes =as-is-live= and =sections/*.yaml=. The think lane writes
+=advice.yaml= and proposal or alternative variants (new ones or ones it may edit today), never =as-is-live=, the
+baselines or the sections. A file outside the lane's part is refused and logged; the rest of the run is published.
+Disjoint parts keep conflicts between the lanes rare, so conflicts come mostly from host edits.
+
+** ACCEPTED D9 A typed request goes to the draw lane unless the host marks it «подумати»
+*Recommendation: accept.* People who type a request usually wait to see it on the board. A «подумати» box next to
+«Надіслати» sends a request to the think lane (question 3).
+
+** ACCEPTED D10 A draw run past its deadline is discarded and the next batch is halved
+*Recommendation: accept.* The run is stopped, its copy is not published, its lines wait, and the next draw run takes
+half as many lines (at least one). It counts as a failed run for the backoff. The panel counts late runs and
+conflicts per lane.
+Slice: [[file:event-model.yaml::show-agent-lanes][show-agent-lanes]].
+
+** ACCEPTED D11 Back to one lane: the runner continues from the draw lane's cursor
+*Recommendation: accept.* The board already shows what the draw lane heard. The lines the think lane had not reached
+are not thought over; the log names their range.
+
+** ACCEPTED D12 The grade report names provider and lanes and counts redraws
+*Recommendation: accept.* =grade --provider codex --lanes two=; the report and =--compare= show provider, lanes,
+models, checkpoints, first visual, redraws (edits of a diagram after its first valid version), seconds and cost or
+tokens. With two lanes the agent is idle for a checkpoint when both lanes and the writer are idle. A revision for the
+stage is published after the writer, while the think lane may still run.
+Slices: [[file:event-model.yaml::start-grade][start-grade]], [[file:event-model.yaml::replay-meeting][replay-meeting]],
+[[file:event-model.yaml::show-grade-report][show-grade-report]],
+[[file:event-model.yaml::publish-stage-revision][publish-stage-revision]] (new scenarios).
+
+* Open questions
+
+1. [@1]  Codex has no network in its sandbox, so it cannot use the tracker CLI. Leave the tracker out for Codex (the DECIDED: ok no problem
+   project index holds the open tickets), or give its sandbox network access, which opens the network to every
+   command it runs? Recommendation: leave it out.
+2. [@2]  Codex cost: tokens only, or a price per million tokens in the project settings to show an estimate in DECIDED: ok tokens only
+   dollars? Recommendation: tokens only; a price goes stale and the account may be the company's.
+3. [@3]  Requests and lanes: the draw lane by default with a «подумати» box (D9), or always the think lane for DECIDED: the box
+   questions (a question mark at the end)? Recommendation: the box; a rule on punctuation guesses wrong.
+4. [@4]  When is two lanes adopted as the default? Recommendation: on order-queue, 4/4 checkpoints, first visual DECIDED: ok I go with recommendation
+   ≤ 15 s (baseline 30 s), cost ≤ 2× the baseline ($1.02), redraws no more than the baseline plus two.
+5. [@5]  Second opinion with only one provider installed: hide the button, or let the same provider review in a fresh DECIDED: another thing - when there is no codex, use same provider (e.g. Claude) but with a higher level model (e.g. Fable vs Opus)
+   session? Recommendation: hide it; the value of D28's review is a different model.
+
+* Changes after the review (2026-12-14)
+
+- Question 5: when the other provider is not installed, the second opinion comes from the same provider with a
+  stronger model — by default the strongest one the provider offers (Claude: fable); =agent.second_opinion= in the
+  project settings names the model per provider. The button says which: «Друга думка (Claude fable)». In
+  [[file:event-model.yaml::ask-second-opinion][ask-second-opinion]] the "not installed" refusal became two scenarios.
+
+* Completeness check
+
+- =provider=: the panel, =serve --provider= or =agent.provider= in the settings → =agent.yaml=.
+- Session per provider: =session_id= (Claude) or the thread id of Codex's =thread.started= event → =agent.yaml=.
+- Codex tokens and context: the =usage= of Codex's =turn.completed= event → =runs.jsonl=.
+- Review findings: the reviewer's JSON answer → =advice.yaml= through =give_advice=.
+- Lane cursors, sessions and limits: =agent.yaml= under =lanes.draw= and =lanes.think=.
+- The version a lane copy started from: a hash per file taken at sync, kept with the lane's run.
+- Redraws and first visual: the writer's published files per run → =runs.jsonl=.
+
+Gaps to settle while implementing, not decisions:
+- Codex's developer-instructions setting and the =thread.started= / =turn.completed= event names must be checked
+  against the installed =codex-cli 0.177.4=; if the setting is missing, the instructions go at the top of each prompt.
+- How Codex reports a full context window; the scenario uses "context window exceeded" until it is seen.
+
+* Implementation order
+
+1. [@1]  4a — providers: =choose-agent-provider=, =run-provider-batch=, the usage and process scenarios, =grade
+   --provider=, then =ask-second-opinion= and =run-second-opinion=. Grade Codex on order-queue against the baseline.
+   Release 0.8.0.
+2. [@2]  4b — lanes: =set-agent-lanes=, =run-lane-batch=, =publish-lane-edits=, =show-agent-lanes=, the grading and
+   stage scenarios. Grade two lanes against the baseline and decide by question 4. Release 0.9.0.
+
+* Review checklist
+
+- [X] =choose-agent-provider= — new
+- [X] =run-provider-batch= — new
+- [X] =ask-second-opinion= — new; changed after the review (question 5)
+- [X] =run-second-opinion= — new
+- [X] =show-agent-usage= — Codex tokens
+- [X] =show-agent-process= — provider and the switch after failures
+- [X] =set-agent-lanes= — new
+- [X] =run-lane-batch= — new
+- [X] =publish-lane-edits= — new
+- [X] =show-agent-lanes= — new
+- [X] =publish-stage-revision= — published after the writer
+- [X] =start-grade= — provider and lanes
+- [X] =replay-meeting= — idle with two lanes, token limit
+- [X] =show-grade-report= — redraws, provider and lanes in the comparison

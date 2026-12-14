@@ -90,6 +90,20 @@ glossary:
     sources) made after an agent run or a host edit; published to the stage only when every diagram renders
   inbox files: requests.jsonl (requests not yet handled) and transcript.md (lines after processed_until in
     agent.yaml) — the only way requests and transcript lines reach the agent process
+  agent provider: the command-line agent that does the runs — claude (Claude Code) or codex (Codex CLI). The host
+    chooses it per project (agent.provider in the project settings) or per meeting (the panel, serve --provider); the
+    runner never switches by itself. Each provider keeps its own session and context limit in agent.yaml
+  second opinion: one read-only run of another provider about one variant, asked by the host; what it finds is
+    written as advice by the runner, never into the variant
+  lane: one runner with its own session, context limit, line cursor and model. One lane is the runner as it is today;
+    with two lanes the draw lane and the think lane run side by side (review 2026-12-14 D8, a trial)
+  draw lane: the fast lane — a fast model with a deadline (30 s to start with) that draws as-is-live and writes
+    section items
+  think lane: the slow lane — a deeper model that writes advice, gaps and new proposal variants, at its own pace
+  lane copy: .arch-meeting/lanes/<lane>/ws, a copy of the workspace's public files that a lane's runs work in; the
+    same folder every run, so the lane's session can be resumed
+  writer: the one place that moves a finished lane run's edits from its lane copy into the workspace, file by file,
+    when nobody changed those files in the workspace meanwhile
 chapters:
   - {id: board, title: Board}
   - {id: agent, title: Agent}
@@ -103,6 +117,8 @@ chapters:
   - {id: grading, title: Grading the agent}
   - {id: provenance, title: Sources and agreement}
   - {id: stage, title: Customer stage}
+  - {id: providers, title: Agent providers}
+  - {id: lanes, title: Two lanes}
 
 screens:
   board:
@@ -1724,6 +1740,13 @@ slices:
           - {type: agent/run-failed, run: 24, fails_in_a_row: 3, next_try_at: '14:31:40'}
         then: {agent: 'невдалих запусків підряд: 3 · наступна спроба о 14:31:40',
                buttons: [Обробити розмову зараз, Пауза, Зупинити агента]}
+      - name: the panel names the provider and offers the other one after failures
+        given:
+          - {type: agent/provider-chosen, provider: claude}
+          - {type: agent/run-failed, run: 36, provider: claude, fails_in_a_row: 3, next_try_at: '14:40:10'}
+        params: {codex: installed}
+        then: {agent: 'claude · невдалих запусків підряд: 3 · наступна спроба о 14:40:10',
+               provider_switch: {value: claude, offer: Codex}}
 
   # ── Agent context and cost (review 2026-12-14, D1–D4) ────────────────────────────────────────────────────────
   - id: set-context-limit
@@ -1787,6 +1810,11 @@ slices:
         given: [{type: agent/run-finished, run: 22, context_tokens: 184000, cost_usd: 0.21}]
         params: {page: export}
         then: {cost: absent, context: absent}
+      - name: a meeting with Codex runs shows their tokens next to the known cost
+        given:
+          - {type: agent/run-finished, run: 30, provider: claude, cost_usd: 1.40}
+          - {type: agent/run-finished, run: 31, provider: codex, tokens: {input: 52000, output: 1800}, cost_usd: null}
+        then: {meeting: 'зустріч: $1.40 + codex 54 тис. токенів'}
 
   # ── C4 convention (review 2026-12-14 D18) ──────────────────────────────────────────────────────────────────────
   - id: show-c4-level
@@ -1861,6 +1889,11 @@ slices:
         given: []
         when: {type: grade/start, fixture: tests/fixtures/grade/order-queue}
         then: [{type: grade/started, fixture_folder: unchanged, workspace: a copy}]
+      - name: a grade names its provider and lanes, so two grades of the same fixture can be compared
+        given: []
+        when: {type: grade/start, fixture: tests/fixtures/grade/order-queue, provider: codex, lanes: two}
+        then: [{type: grade/started, provider: codex, lanes: two,
+                models: {draw: codex default · low, think: codex default · high}, max_tokens: 20000000}]
 
   - id: replay-meeting
     chapter: grading
@@ -1909,6 +1942,19 @@ slices:
           - {type: agent/run-finished, run: 41, cost_usd: 0.90, grade_cost_usd: 30.40}
         when: {type: grade/release-lines, remaining: 12}
         then: [{type: grade/finished, grade: g-4, stopped: 'cost $30.40 is past --max-cost $30', agent: stopped}]
+      - name: with two lanes the agent is idle when both lanes and the writer are
+        given:
+          - {type: grade/started, grade: g-5, lanes: two, checkpoints: [{after_line: 12}]}
+          - {type: agent/run-finished, lane: draw, run: d-3}
+          - {type: agent/run-started, lane: think, run: k-2}
+        when: {type: grade/release-lines, agent: think lane running}
+        then: []
+      - name: a provider that reports no cost stops at the token limit instead
+        given:
+          - {type: grade/started, grade: g-6, provider: codex, max_tokens: 20000000}
+          - {type: agent/run-finished, run: 30, provider: codex, grade_tokens: 20400000}
+        when: {type: grade/release-lines, remaining: 9}
+        then: [{type: grade/finished, grade: g-6, stopped: 'tokens 20.4M are past --max-tokens 20M', agent: stopped}]
 
   - id: check-checkpoint
     chapter: grading
@@ -1984,6 +2030,24 @@ slices:
         params: {cli: 'arch-meeting grade --compare g-1 g-3'}
         then: {rows: [{grade: g-1, model: sonnet, checkpoints: 3/4, seconds: 160, cost: $1.10},
                       {grade: g-3, model: haiku, checkpoints: 2/4, seconds: 70, cost: $0.20}]}
+      - name: the report counts redraws, so a steadier stage can be told from a busier one
+        given:
+          - {type: grade/started, grade: g-7, lanes: two}
+          - {type: lane/edits-published, lane: draw, run: d-1, files: [as-is-live/02-containers.d2], valid: true}
+          - {type: lane/edits-published, lane: draw, run: d-2, files: [as-is-live/02-containers.d2]}
+          - {type: lane/edits-published, lane: draw, run: d-4, files: [as-is-live/02-containers.d2]}
+        then: {redraws: 2, first_visual_s: 12, runs: {draw: 3, think: 1}}
+      - name: the comparison names provider and lanes, and gives tokens where a cost is unknown
+        given:
+          - {type: grade/finished, grade: g-1, provider: claude, lanes: one, model: sonnet, passed: 4, seconds: 114,
+             cost_usd: 0.51, first_visual_s: 30, redraws: 3}
+          - {type: grade/finished, grade: g-8, provider: claude, lanes: two, models: {draw: haiku, think: opus},
+             passed: 4, seconds: 140, cost_usd: 0.92, first_visual_s: 11, redraws: 5}
+          - {type: grade/finished, grade: g-9, provider: codex, lanes: one, model: codex default, passed: 3,
+             seconds: 180, cost_usd: null, tokens: 2100000, first_visual_s: 41, redraws: 2}
+        params: {cli: 'arch-meeting grade --compare g-1 g-8 g-9'}
+        then: {columns: [grade, provider, lanes, model, checkpoints, first visual, redraws, seconds, cost],
+               rows: [{grade: g-9, cost: '2.1M tokens'}]}
       - name: the report holds no transcript text, only ids, numbers and the failed checks
         given: [{type: grade/checkpoint-failed, checkpoint: 2, failures: ['decisions has "Kafka…"']}]
         then: {transcript_text: absent}
@@ -2161,6 +2225,13 @@ slices:
         given: [{type: section/item-marked, section: decisions, item: i-3, status: dropped}]
         when: {type: stage/publish, after: host edit}
         then: [{type: stage/revision-published, revision: 5}]
+      - name: with two lanes the stage is published after the writer, while the think lane still runs
+        given:
+          - {type: agent/lanes-set, lanes: two}
+          - {type: agent/run-started, lane: think, run: k-9}
+          - {type: lane/edits-published, lane: draw, run: d-22, files: [as-is-live/02-containers.d2]}
+        when: {type: stage/publish, after: lane draw run d-22}
+        then: [{type: stage/revision-published, revision: 9, changed: [as-is-live/02-containers.d2]}]
 
   - id: show-stage
     chapter: stage
@@ -2224,3 +2295,357 @@ slices:
         given: [{type: stage/revision-published, revision: 7, changed: [decisions/i-8]}]
         params: {stage_view: {variant: proposal-queue, diagram: 10-inside.d2}}
         then: {highlight: none}
+
+  # ── Agent providers (review 2026-12-14 D28) ────────────────────────────────────────────────────────────────────
+  - id: choose-agent-provider
+    chapter: providers
+    type: state-change
+    screen: board
+    command: agent/choose-provider
+    route: 'panel: Агент — Claude | Codex; arch-meeting serve --provider codex; settings agent.provider'
+    events: [agent/provider-chosen]
+    gwt:
+      - name: the host switches the meeting to Codex; the run under way finishes with Claude
+        given:
+          - {type: settings/checked, agent: {provider: claude}}
+          - {type: agent/run-started, run: 30, provider: claude}
+        when: {type: agent/choose-provider, provider: codex}
+        then: [{type: agent/provider-chosen, provider: codex, by: host, written_to: .arch-meeting/agent.yaml,
+                from_run: 31, settings_file: unchanged}]
+      - name: a meeting without a choice uses the project's provider, else claude
+        given: [{type: settings/checked, agent: {provider: codex}}]
+        when: {type: agent/choose-provider, read: true}
+        then: [{type: agent/provider-chosen, provider: codex, by: project settings}]
+      - name: serve --provider sets the provider for this meeting
+        given: [{type: settings/checked, agent: {provider: claude}}]
+        when: {type: agent/choose-provider, provider: codex, by: 'arch-meeting serve --provider codex'}
+        then: [{type: agent/provider-chosen, provider: codex, by: serve}]
+      - name: a provider that is not installed is refused and the meeting keeps its provider
+        given: [{type: agent/provider-chosen, provider: claude}]
+        when: {type: agent/choose-provider, provider: codex, codex: missing}
+        then_error: 'not-found: Codex (codex) not found'
+      - name: an unknown provider is refused
+        given: []
+        when: {type: agent/choose-provider, provider: gemini}
+        then_error: 'invalid: provider must be claude or codex'
+      - name: the provider is chosen only from this computer
+        given: []
+        when: {type: agent/choose-provider, provider: codex, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: run-provider-batch
+    chapter: providers
+    type: automation
+    read_model: agent-inbox
+    command: agent/run
+    events: [agent/run-started, agent/run-finished, agent/run-failed]
+    gwt:
+      - name: a Codex run works in the workspace with the same inbox, instructions and check
+        given:
+          - {type: agent/provider-chosen, provider: codex}
+          - {type: meeting/type-chosen, type: architecture}
+          - {type: request/added, request: r-31}
+        when: {type: agent/run, items: [r-31]}
+        then: [{type: agent/run-started, run: 31, provider: codex,
+                command: 'codex exec --json --sandbox workspace-write --cd <workspace>', session: new,
+                instructions: [AGENTS.md, agents/architecture.md], prompt: same as for claude}]
+      - name: a resumed Codex run continues the meeting's Codex session
+        given: [{type: agent/run-finished, run: 31, provider: codex, session: th-9}]
+        when: {type: agent/run, items: [t-250]}
+        then: [{type: agent/run-started, run: 32, provider: codex, command: 'codex exec … resume th-9'}]
+      - name: each provider keeps its own session; after a switch back the Claude session is told what it missed
+        given:
+          - {type: agent/run-finished, run: 29, provider: claude, session: s-5, processed_until: 240}
+          - {type: agent/provider-chosen, provider: codex}
+          - {type: agent/run-finished, run: 32, provider: codex, session: th-9, processed_until: 262}
+          - {type: agent/provider-chosen, provider: claude}
+          - {type: transcript/lines-received, lines: [t-263]}
+        when: {type: agent/run, items: [t-263]}
+        then: [{type: agent/run-started, run: 33, provider: claude, session: s-5,
+                prompt_includes: ['lines 241–262 were handled by another agent; the board files have the result']}]
+      - name: Codex writes only in the workspace; the project and the sources are read-only by its sandbox
+        given: [{type: meeting/project-linked, project: ~/dev/acme-portal}]
+        when: {type: agent/run, provider: codex, items: [r-12], edits: [~/dev/acme-portal/src/harvest.py]}
+        then_error: 'forbidden: the project is read-only for the agent'
+      - name: a Codex run has no network, so the prompt says the tracker is not reachable this way
+        given:
+          - {type: agent/provider-chosen, provider: codex}
+          - {type: settings/checked, tracker: {kind: gitlab, project: acme/portal, access: cli, cli: glab}}
+        when: {type: agent/run, items: [r-11]}
+        then: [{type: agent/run-started, provider: codex,
+                prompt_includes: ['tracker: not reachable from this agent; use the project index']}]
+      - name: a Codex session whose context window is full is dropped; the next run starts a new one
+        given: [{type: agent/run-started, run: 34, provider: codex, session: th-9}]
+        when: {type: agent/run-finished, run: 34, error: 'context window exceeded'}
+        then: [{type: agent/run-failed, run: 34, provider: codex, session: null, next_run: new session, at once}]
+      - name: a Codex run records its tokens; its cost is unknown unless the settings give a price
+        given: [{type: agent/run-finished, run: 31, provider: codex, session: th-9,
+                 session_tokens: {input: 41000, cached: 30000, output: 900}}]
+        when: {type: agent/run-finished, run: 32, provider: codex, session: th-9,
+               usage: {input_tokens: 52000, cached_input_tokens: 40000, output_tokens: 1800}}
+        then: [{type: agent/run-finished, run: 32, provider: codex, context_tokens: 15231 (the last request, from
+                Codex's session file), session_tokens: {input: 52000, cached: 40000, output: 1800},
+                tokens: {input: 11000, cached: 10000, output: 900}, cost_usd: null,
+                written_to: .arch-meeting/runs.jsonl}]
+      - name: a blocked provider is not replaced by the other one; the runner waits and the host decides
+        given:
+          - {type: agent/provider-chosen, provider: claude}
+          - {type: agent/run-failed, run: 35, provider: claude, error: usage limit reached, fails_in_a_row: 2}
+        when: {type: agent/run, items: [r-40]}
+        then: [{type: agent/run-failed, run: 36, provider: claude, fails_in_a_row: 3, next_try_in: 40 s,
+                log: 'Невдалий запуск підряд: 3 (claude); наступна спроба через 40 с; агента можна перемкнути на панелі'}]
+      - name: without Codex installed a Codex run fails like a run without Claude Code
+        given: [{type: agent/provider-chosen, provider: codex}]
+        when: {type: agent/run, items: [r-1], codex: missing}
+        then: [{type: agent/run-failed, provider: codex, reason: Codex (codex) not found, fails_in_a_row: 1,
+                next_try_in: 10 s, back_in_inbox: [r-1]}]
+
+  - id: ask-second-opinion
+    chapter: providers
+    type: state-change
+    screen: board
+    command: review/ask
+    route: 'panel: Друга думка (Codex) — about the open variant tab'
+    events: [review/asked]
+    gwt:
+      - name: the host asks the other provider to review the variant that is open
+        given:
+          - {type: agent/provider-chosen, provider: claude}
+          - {type: variant/added, variant: proposal-queue}
+        when: {type: review/ask, variant: proposal-queue}
+        then: [{type: review/asked, review: rv-2, variant: proposal-queue, provider: codex,
+                written_to: requests.jsonl}]
+      - name: a review of a variant that is not there is refused
+        given: []
+        when: {type: review/ask, variant: proposal-x}
+        then_error: 'not-found: no variant proposal-x'
+      - name: a second review of the same variant waits for the first
+        given: [{type: review/asked, review: rv-2, variant: proposal-queue}]
+        when: {type: review/ask, variant: proposal-queue}
+        then_error: 'conflict: a review of proposal-queue is already under way'
+      - name: without the other provider the same provider reviews with a stronger model
+        given:
+          - {type: agent/provider-chosen, provider: claude}
+          - {type: settings/checked, agent: {model: opus}}
+        when: {type: review/ask, variant: proposal-queue, codex: missing}
+        then: [{type: review/asked, review: rv-3, variant: proposal-queue, provider: claude, model: fable,
+                button: 'Друга думка (Claude fable)'}]
+      - name: the settings name the second-opinion model per provider
+        given: [{type: settings/checked, agent: {second_opinion: {claude: opus, codex: codex default}}}]
+        when: {type: review/ask, variant: proposal-queue, codex: missing}
+        then: [{type: review/asked, provider: claude, model: opus}]
+      - name: a review is asked only from this computer
+        given: []
+        when: {type: review/ask, variant: proposal-queue, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: run-second-opinion
+    chapter: providers
+    type: automation
+    read_model: reviews-asked
+    command: review/run
+    events: [review/finished, review/failed, advice/given]
+    gwt:
+      - name: the other provider reads the variant once and its findings become advice about it
+        given: [{type: review/asked, review: rv-2, variant: proposal-queue, provider: codex}]
+        when: {type: review/run, review: rv-2}
+        then:
+          - {type: advice/given, kind: risk, variant: proposal-queue, by: 'codex · друга думка',
+             text: 'Черга без DLQ: збій споживача губить замовлення'}
+          - {type: advice/given, kind: question, variant: proposal-queue, by: 'codex · друга думка',
+             text: 'Хто читає замовлення під час переключення кластера?'}
+          - {type: review/finished, review: rv-2, advice: 2, seconds: 74}
+      - name: the reviewer cannot write; only the runner writes its findings, as advice
+        given: [{type: review/asked, review: rv-3, variant: proposal-queue, provider: claude}]
+        when: {type: review/run, review: rv-3}
+        then: [{type: review/finished, review: rv-3, tools: [Read, Glob, Grep], variant_files: unchanged}]
+      - name: a review has its own short session and moves neither the meeting's session nor its line cursor
+        given:
+          - {type: agent/run-finished, run: 40, provider: claude, session: s-5, processed_until: 300}
+          - {type: review/asked, review: rv-4, variant: proposal-queue, provider: codex}
+        when: {type: review/run, review: rv-4}
+        then: [{type: review/finished, review: rv-4, session: one-off, meeting_session: s-5, processed_until: 300}]
+      - name: a review runs beside the meeting's runs, not after them
+        given:
+          - {type: agent/run-started, run: 41}
+          - {type: review/asked, review: rv-5, variant: proposal-queue, provider: codex}
+        when: {type: review/run, review: rv-5}
+        then: [{type: review/finished, review: rv-5, while: run 41}]
+      - name: a review that gives no readable findings writes nothing and says so in the log
+        given: [{type: review/asked, review: rv-6, variant: proposal-queue, provider: codex}]
+        when: {type: review/run, review: rv-6, answer: 'not JSON'}
+        then: [{type: review/failed, review: rv-6, error: the answer has no findings, advice: 0,
+                log: 'Друга думка (codex) про proposal-queue: відповідь без зауважень у потрібному форматі'}]
+      - name: at most five findings are written, the reviewer is asked to rank them
+        given: [{type: review/asked, review: rv-7, variant: proposal-queue, provider: codex}]
+        when: {type: review/run, review: rv-7, findings: 9}
+        then: [{type: review/finished, review: rv-7, advice: 5}]
+
+  # ── Two lanes (review 2026-12-14 D8, a trial) ──────────────────────────────────────────────────────────────────
+  - id: set-agent-lanes
+    chapter: lanes
+    type: state-change
+    screen: board
+    command: agent/set-lanes
+    route: 'panel: Лінії — одна | дві; settings agent.lanes; arch-meeting grade --lanes two'
+    events: [agent/lanes-set]
+    gwt:
+      - name: the host turns on two lanes; each gets its model, the draw lane its deadline
+        given:
+          - {type: agent/provider-chosen, provider: claude}
+          - {type: agent/run-finished, run: 12, processed_until: 180}
+        when: {type: agent/set-lanes, lanes: two}
+        then: [{type: agent/lanes-set, lanes: two, written_to: .arch-meeting/agent.yaml,
+                draw: {model: haiku, deadline_s: 30, quiet: 4, batch: 3, processed_until: 180},
+                think: {model: opus, quiet: 20, batch: 30, processed_until: 180}}]
+      - name: Codex lanes use the model Codex is configured with, at low and high reasoning effort
+        given: [{type: agent/provider-chosen, provider: codex}]
+        when: {type: agent/set-lanes, lanes: two}
+        then: [{type: agent/lanes-set, lanes: two, draw: {model: codex default, effort: low},
+                think: {model: codex default, effort: high}}]
+      - name: the project settings can name the lane models per provider
+        given: [{type: settings/checked, agent: {lanes: {draw: {claude: sonnet}, think: {claude: opus}}}}]
+        when: {type: agent/set-lanes, lanes: two, provider: claude}
+        then: [{type: agent/lanes-set, lanes: two, draw: {model: sonnet}, think: {model: opus}}]
+      - name: back to one lane, the runner continues from the draw lane's cursor and the think lane's backlog is dropped
+        given:
+          - {type: agent/lanes-set, lanes: two}
+          - {type: agent/run-finished, lane: draw, processed_until: 260}
+          - {type: agent/run-finished, lane: think, processed_until: 231}
+        when: {type: agent/set-lanes, lanes: one}
+        then: [{type: agent/lanes-set, lanes: one, processed_until: 260, not_thought_over: 't-232…t-260'}]
+      - name: a deadline outside 10–120 s is brought to the nearest limit
+        given: []
+        when: {type: agent/set-lanes, lanes: two, deadline_s: 5}
+        then: [{type: agent/lanes-set, lanes: two, draw: {deadline_s: 10}}]
+      - name: lanes are set only from this computer
+        given: []
+        when: {type: agent/set-lanes, lanes: two, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: run-lane-batch
+    chapter: lanes
+    type: automation
+    read_model: lane-inbox
+    command: agent/run-lane
+    events: [agent/run-started, agent/run-finished, agent/run-failed]
+    gwt:
+      - name: the draw lane takes the new lines at once and works in its own copy of the workspace
+        given:
+          - {type: agent/lanes-set, lanes: two}
+          - {type: transcript/lines-received, lines: [t-181, t-182, t-183]}
+        when: {type: agent/run-lane, lane: draw, items: [t-181, t-182, t-183]}
+        then: [{type: agent/run-started, lane: draw, run: d-14, model: haiku, cwd: .arch-meeting/lanes/draw/ws,
+                copy: synced from the workspace, deadline_s: 30,
+                prompt_includes: ['you draw: as-is-live and section items; advice and new variants are the other lane''s']}]
+      - name: the think lane runs at its own pace on its own cursor, at the same time as the draw lane
+        given:
+          - {type: agent/lanes-set, lanes: two}
+          - {type: agent/run-started, lane: draw, run: d-15}
+          - {type: transcript/lines-received, last_line: 212}
+          - {type: agent/run-finished, lane: think, processed_until: 182}
+        when: {type: agent/run-lane, lane: think, seconds_of_silence: 21}
+        then: [{type: agent/run-started, lane: think, run: k-5, model: opus, items: [t-183, '…', t-212],
+                cwd: .arch-meeting/lanes/think/ws,
+                prompt_includes: ['you think: advice, gaps and new proposal variants; do not redraw as-is-live']}]
+      - name: each lane keeps its own session and context limit
+        given:
+          - {type: agent/run-finished, lane: draw, session: s-d1, context_tokens: 61000}
+          - {type: agent/run-finished, lane: think, session: s-k1, context_tokens: 298000}
+          - {type: agent/context-limit-set, limit_k: 300}
+        when: {type: agent/run-finished, lane: think, run: k-6, context_tokens: 305000}
+        then: [{type: agent/run-finished, lane: think, run: k-6, session: null, next_run: new session,
+                draw_session: s-d1}]
+      - name: a typed request goes to the draw lane unless the host marks it for thinking
+        given:
+          - {type: agent/lanes-set, lanes: two}
+          - {type: request/added, request: r-50, text: Додай Redis між API і базою}
+          - {type: request/added, request: r-51, text: 'Які ризики має ця схема?', lane: think}
+        when: {type: agent/run-lane, lane: draw}
+        then: [{type: agent/run-started, lane: draw, items: [r-50]}]
+      - name: a draw run past its deadline is stopped, its edits are discarded and its batch waits, halved
+        given: [{type: agent/run-started, lane: draw, run: d-16, items: [t-213, '…', t-218], deadline_s: 30}]
+        when: {type: agent/run-lane, lane: draw, seconds: 31}
+        then: [{type: agent/run-failed, lane: draw, run: d-16, reason: 'не вклалась у 30 с', edits: discarded,
+                back_in_inbox: [t-213, '…', t-218], next_batch: 3,
+                log: 'Швидка лінія не вклалась у 30 с; правки відкинуто, рядки чекають'}]
+      - name: a failed run of one lane does not stop the other
+        given:
+          - {type: agent/run-failed, lane: think, run: k-7, fails_in_a_row: 2}
+          - {type: transcript/lines-received, lines: [t-219, t-220, t-221]}
+        when: {type: agent/run-lane, lane: draw, items: [t-219, t-220, t-221]}
+        then: [{type: agent/run-started, lane: draw, run: d-17}]
+      - name: with one lane the runner is the one it is today
+        given: [{type: agent/lanes-set, lanes: one}]
+        when: {type: agent/run-lane, items: [t-300]}
+        then: [{type: agent/run-started, run: 50, cwd: workspace, lane: none}]
+
+  - id: publish-lane-edits
+    chapter: lanes
+    type: automation
+    read_model: lane-edits
+    command: lane/publish
+    events: [lane/edits-published, lane/edits-conflicted, lane/edits-refused, lane/edits-discarded]
+    gwt:
+      - name: the writer moves a finished run's edits into the workspace, file by file
+        given:
+          - {type: agent/run-finished, lane: draw, run: d-14,
+             changed: [as-is-live/02-containers.d2, sections/decisions.yaml]}
+        when: {type: lane/publish, lane: draw, run: d-14}
+        then: [{type: lane/edits-published, lane: draw, run: d-14,
+                files: [as-is-live/02-containers.d2, sections/decisions.yaml], each_file: written whole, at once}]
+      - name: a file the host changed while the run worked is not overwritten; the batch waits for a fresh copy
+        given:
+          - {type: agent/run-started, lane: draw, run: d-18, copy_of: {sections/decisions.yaml: v-7}}
+          - {type: section/item-marked, section: decisions, item: i-3, status: dropped, file_now: v-8}
+          - {type: agent/run-finished, lane: draw, run: d-18, changed: [sections/decisions.yaml]}
+        when: {type: lane/publish, lane: draw, run: d-18}
+        then: [{type: lane/edits-conflicted, lane: draw, run: d-18, files: [sections/decisions.yaml],
+                published: nothing, back_in_inbox: the run's items, next_run: at once, from a fresh copy}]
+      - name: a file outside the lane's part of the board is refused, the rest is published
+        given:
+          - {type: agent/run-finished, lane: draw, run: d-19, changed: [as-is-live/02-containers.d2, advice.yaml]}
+        when: {type: lane/publish, lane: draw, run: d-19}
+        then:
+          - {type: lane/edits-published, lane: draw, run: d-19, files: [as-is-live/02-containers.d2]}
+          - {type: lane/edits-refused, lane: draw, run: d-19, files: [advice.yaml], reason: the think lane's part}
+      - name: the think lane may add a proposal variant and advice, never redraw as-is-live
+        given:
+          - {type: agent/run-finished, lane: think, run: k-8,
+             changed: [proposal-cache/variant.yaml, proposal-cache/10-cache.d2, advice.yaml, as-is-live/02-containers.d2]}
+        when: {type: lane/publish, lane: think, run: k-8}
+        then:
+          - {type: lane/edits-published, lane: think, run: k-8,
+             files: [proposal-cache/variant.yaml, proposal-cache/10-cache.d2, advice.yaml]}
+          - {type: lane/edits-refused, lane: think, run: k-8, files: [as-is-live/02-containers.d2],
+             reason: the draw lane's part}
+      - name: the edits of a failed or stopped run never reach the workspace
+        given: [{type: agent/run-failed, lane: draw, run: d-16, reason: 'не вклалась у 30 с'}]
+        when: {type: lane/publish, lane: draw, run: d-16}
+        then: [{type: lane/edits-discarded, lane: draw, run: d-16, workspace: unchanged}]
+
+  - id: show-agent-lanes
+    chapter: lanes
+    type: state-view
+    screen: board
+    read_model: agent-lanes
+    events: [agent/lanes-set, agent/run-started, agent/run-finished, agent/run-failed, lane/edits-conflicted,
+             transcript/lines-received]
+    gt:
+      - name: with two lanes the panel shows each lane, its model, its last run and how far behind it is
+        given:
+          - {type: agent/lanes-set, lanes: two}
+          - {type: transcript/lines-received, last_line: 240}
+          - {type: agent/run-finished, lane: draw, run: d-21, seconds: 9, processed_until: 240}
+          - {type: agent/run-started, lane: think, run: k-9, processed_until: 211}
+        then: {lanes: ['Малює · haiku · запуск d-21 за 9 с · все опрацьовано',
+                       'Думає · opus · запуск k-9 триває · відстає на 29 рядків']}
+      - name: conflicts and discarded runs are counted per lane
+        given:
+          - {type: agent/lanes-set, lanes: two}
+          - {type: lane/edits-conflicted, lane: draw, run: d-18}
+          - {type: agent/run-failed, lane: draw, run: d-16, reason: 'не вклалась у 30 с'}
+        then: {draw: {conflicts: 1, over_deadline: 1}}
+      - name: with one lane the panel stays as it is
+        given: [{type: agent/lanes-set, lanes: one}]
+        then: {lanes: absent}

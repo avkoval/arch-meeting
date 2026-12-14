@@ -39,6 +39,7 @@ import mcp_inbox
 import meeting_types as mt
 import processes as px
 import project as pj
+import providers as pv
 from meeting_types import DomainError
 
 HERE = Path(__file__).resolve().parent
@@ -525,15 +526,27 @@ class Agent:
         self.proc: subprocess.Popen | None = None
         self.fails, self.retry_at = 0, 0.0   # failed runs in a row and when the next try may start
         self.context = 0                     # tokens the session's last request carried
+        self.contexts: dict[str, int] = {}   # the same per provider, for a switch back (review lanes-provider D3)
+        self.reviewing: set[str] = set()     # second opinions under way in this process
         self.prompt_index_kb = None          # the size of the project index the last prompt carried in full
         threading.Thread(target=self._loop, daemon=True).start()
+        threading.Thread(target=self._review_loop, daemon=True).start()
 
     def refresh(self, st: dict | None = None) -> None:
         """The shared state as agent.yaml has it now: the board and the agent process both change it."""
         if st is None:
             st = read_yaml(state_dir(self.ws) / "agent.yaml", {})
             st = st if isinstance(st, dict) else {}
-        self.session = st.get("session")
+        provider = st.get("provider") or pv.project_default(self.settings)
+        if getattr(self, "provider", provider) != provider:
+            self.contexts[self.provider] = getattr(self, "context", 0)
+            self.context = self.contexts.get(provider, 0)
+        self.provider = provider              # chosen by the host, never by the runner (review lanes-provider D1)
+        self.sessions = dict(st.get("sessions") or {})
+        if not self.sessions and st.get("session"):    # agent.yaml from before providers: a Claude session
+            self.sessions = {"claude": st["session"]}
+        self.session = self.sessions.get(self.provider)
+        self.handled = dict(st.get("handled") or {})   # per provider: processed_until after its last good run
         self.index_sent = st.get("index_sent")     # mtime of the index the current session has seen
         self.done: set[str] = set(st.get("done") or [])
         self.pace_by_host = bool(st.get("pace_by_host"))
@@ -548,7 +561,9 @@ class Agent:
 
     def save(self, *keys: str) -> None:
         """Write the named fields (all when none are named) into agent.yaml, keeping what the other process wrote."""
-        values = {"session": self.session, "done": sorted(self.done), "quiet": self.quiet, "batch": self.batch,
+        self.sessions[self.provider] = self.session
+        values = {"session": self.session, "sessions": dict(self.sessions), "handled": dict(self.handled),
+                  "done": sorted(self.done), "quiet": self.quiet, "batch": self.batch,
                   "pace_by_host": self.pace_by_host, "runs": self.run_no, "index_sent": self.index_sent,
                   "processed_until": self.processed, "paused": not self.enabled, "auto": self.auto,
                   "run_now": self.run_now, "context_limit_k": self.context_limit_k}
@@ -556,7 +571,12 @@ class Agent:
         with state_lock(self.ws):
             st = read_yaml(path, {})
             st = st if isinstance(st, dict) else {}
-            st.update({k: values[k] for k in (keys or values)})
+            keys = set(keys or values)
+            if "session" in keys:
+                keys |= {"sessions"}
+            if "processed_until" in keys:
+                keys |= {"handled"}
+            st.update({k: values[k] for k in keys})
             path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
 
     def meeting_type(self) -> str:
@@ -586,7 +606,12 @@ class Agent:
     def pending(self) -> list[dict]:
         taken = self.attached["requests"] if self.attached else set()
         return [r for r in read_jsonl(self.ws / "requests.jsonl") if r.get("id") not in self.done
-                and r.get("id") not in taken]
+                and r.get("id") not in taken and r.get("kind") != "review"]
+
+    def reviews(self) -> list[dict]:
+        """Second opinions asked and not finished (review/asked in requests.jsonl)."""
+        return [r for r in read_jsonl(self.ws / "requests.jsonl") if r.get("kind") == "review"
+                and r.get("id") not in self.done]
 
     @property
     def lines(self) -> list[dict]:
@@ -602,7 +627,8 @@ class Agent:
     def view(self) -> dict:
         a = self.attached
         return {"enabled": self.enabled, "pending": len(self.pending()), "heard": len(self.lines),
-                "session": bool(self.session), "auto": self.auto, "model": self.model or "default",
+                "session": bool(self.session), "auto": self.auto, "model": self.model_name(),
+                "provider": self.provider,
                 "quiet": self.quiet, "batch": self.batch,
                 "attached": {"session": a["session"], "client": a["client"], "at": a["at"][11:16],
                              "last_call": a["last_call"][11:16] if a.get("last_call") else None}
@@ -636,6 +662,26 @@ class Agent:
             if self._due():
                 self._step()
 
+    def _review_loop(self):
+        """Second opinions start from their own loop: the run loop is busy while a run works."""
+        while not self.stopping:
+            time.sleep(1)
+            if self.runner:
+                with contextlib.suppress(Exception):
+                    self.start_reviews()
+
+    def start_reviews(self) -> list[str]:
+        """run-second-opinion: each asked review in its own thread, beside the meeting's runs, not after them."""
+        if not self.enabled or self.attached:
+            return []
+        started = []
+        for r in self.reviews():
+            if r["id"] not in self.reviewing:
+                self.reviewing.add(r["id"])
+                threading.Thread(target=self._review, args=(r,), daemon=True).start()
+                started.append(r["id"])
+        return started
+
     def _step(self):
         """One run; an exception before or around the CLI (no claude, a broken workspace) counts as a failed run and
         waits like one (review 2026-12-14 D3); the items stay in the inbox."""
@@ -655,9 +701,12 @@ class Agent:
         self.retry_at = time.time() + min(300, 10 * 2 ** (self.fails - 1))
 
     def _log_backoff(self, what: str = ""):
+        """The runner waits with the same provider; the host may switch (review lanes-provider D1)."""
+        other = next(p for p in pv.PROVIDERS if p != self.provider)
         append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
-                     f"{what}Невдалий запуск підряд: {self.fails}; наступна спроба через "
-                     f"{self.retry_at - time.time():.0f} с"})
+                     f"{what}Невдалий запуск підряд: {self.fails} ({self.provider}); наступна спроба через "
+                     f"{self.retry_at - time.time():.0f} с"
+                     + ("; агента можна перемкнути на панелі" if pv.installed(other) else "")})
 
     def stop(self):
         """The agent process is asked to end (SIGTERM): the current run is killed and its items stay in the inbox."""
@@ -781,8 +830,12 @@ class Agent:
             index = self.project / pj.STATE / "index.md"
             tools = pj.agent_tools(self.settings.get("tracker"))
             t = self.settings.get("tracker") or {}
-            parts.append(f"Project: {self.project} (read-only for you). Tracker: {t.get('kind') or 'none'} "
-                         f"{t.get('project') or ''}, read-only through: {', '.join(tools['allowed']) or 'none'}.")
+            if self.provider == "codex":      # its sandbox has no network (review lanes-provider question 1)
+                parts.append(f"Project: {self.project} (read-only for you). tracker: not reachable from this agent; "
+                             "use the project index.")
+            else:
+                parts.append(f"Project: {self.project} (read-only for you). Tracker: {t.get('kind') or 'none'} "
+                             f"{t.get('project') or ''}, read-only through: {', '.join(tools['allowed']) or 'none'}.")
             if index.is_file():
                 # once per session, and again when it changes: the session keeps it, a resumed run need not resend
                 stamp = f"{index.stat().st_mtime:.0f}"
@@ -795,6 +848,10 @@ class Agent:
                                  "re-read the file when you need it.")
             else:
                 parts.append(f"No project index yet (arch-meeting index {self.project}).")
+        mine = self.handled.get(self.provider)
+        if self.session and mine is not None and mine < self.processed:
+            parts.append(f"lines {mine + 1}–{self.processed} were handled by another agent; the board files have the "
+                         "result (read transcript.md for what was said)")
         if not self.session and self.processed:
             parts.append(f"This is a new session for a meeting already under way (the earlier one was closed to keep "
                          f"the context small). What was said so far is in transcript.md (its first {self.processed} "
@@ -832,7 +889,18 @@ class Agent:
             text += f"\n\n# agents/{meeting_type}.md\n\n" + typed.read_text(encoding="utf-8")
         return text
 
+    def model_name(self) -> str:
+        if self.provider == "codex":
+            return (self.settings.get("agent") or {}).get("codex_model") or "codex default"
+        return self.model or "default"
+
     def _command(self) -> list[str]:
+        if self.provider == "codex":
+            exe = shutil.which("codex")
+            if not exe:
+                raise RuntimeError("Codex (codex) not found")
+            return pv.codex_command(exe, self.instructions(), (self.settings.get("agent") or {}).get("codex_model"),
+                                    self.session)
         exe = shutil.which("claude")
         if not exe:
             raise RuntimeError("Claude Code (claude) not found")
@@ -861,7 +929,7 @@ class Agent:
             self.session, self.index_sent, self.context = None, None, 0
             self.save("session", "index_sent")
         requests, lines, start = self.pending(), self.lines[:self.CHUNK], self.processed
-        resumed = bool(self.session)
+        resumed, prov = bool(self.session), self.provider
         self.running, self.error, self.started, self.started_at = True, None, now(), time.time()
         self.run_no += 1
         if self.run_now:
@@ -889,7 +957,7 @@ class Agent:
             self.error = "the agent was stopped"
         else:
             try:
-                res = json.loads(out)
+                res = self._parse(prov, out, err)
                 result = res.get("result")
                 self.session = res.get("session_id") or self.session
                 self.context = context_tokens(res) or self.context
@@ -912,7 +980,7 @@ class Agent:
                     self.session = None          # a stale session: the next run starts fresh
             if code != 0 and not self.error:
                 self.error = f"exit code {code}: {(err or '').strip()[-300:]}"
-        self._record_run(res, code)
+        self._record_run(res, code, prov)
         if self.error and not self.fresh:
             self._backoff()
         else:
@@ -920,17 +988,22 @@ class Agent:
         if not self.error:                   # a failed run leaves its requests and lines in the inbox
             self.done.update(r["id"] for r in requests)
             self.processed = start + len(lines)
+            self.handled[prov] = self.processed
             if self.index_pending:
                 self.index_sent, self.index_pending = self.index_pending, None
         if not self.session:
             self.index_sent = None
             self.context = 0
         with self.lock:
-            done, session, index_sent, processed, runs = (self.done, self.session, self.index_sent, self.processed,
-                                                          self.run_no)
-            self.refresh()                   # the board may have changed the pace or the pause meanwhile
+            done, session, index_sent, processed, runs, handled = (self.done, self.session, self.index_sent,
+                                                                   self.processed, self.run_no, self.handled)
+            self.refresh()                   # the board may have changed the pace, the pause or the provider meanwhile
             self.done |= done
-            self.session, self.index_sent, self.run_no = session, index_sent, runs
+            self.handled.update(handled)
+            self.sessions[prov] = session    # the run's own provider keeps the session, even after a switch
+            self.session = self.sessions.get(self.provider)
+            self.index_sent = index_sent if self.provider == prov else None
+            self.run_no = runs
             self.processed = max(self.processed, processed)
             self.save("session", "done", "runs", "index_sent", "processed_until")
         self.last = now()
@@ -948,21 +1021,82 @@ class Agent:
             self._log_backoff(f"Новий запит не вміщується: {too_large}; " if too_large else "")
         self.on_change()
 
-    def _record_run(self, res: dict | None, code) -> None:
-        """One line per run in runs.jsonl, failed runs included: its context and what it cost (D6)."""
+    @staticmethod
+    def _parse(provider: str, out: str, err: str) -> dict:
+        """The CLI's answer as one result: Claude Code prints one JSON object, Codex JSON lines."""
+        if provider != "codex":
+            return json.loads(out)
+        res = pv.parse_codex(out)
+        if res["is_error"] and not res.get("session_id") and res["result"] == "no thread started":
+            res["result"] = (err or out or "no output").strip()[-400:]
+        return res
+
+    def _review(self, r: dict) -> dict:
+        """run-second-opinion: one read-only run of the reviewer; its ranked findings become advice about the variant.
+        A one-off session: the meeting's session and line cursor do not move (review lanes-provider D5)."""
+        who, model, variant = r.get("provider") or "codex", r.get("model"), r.get("variant")
+        started, res, error, findings = time.time(), {}, None, []
+        try:
+            data = load(self.ws)
+            v = next((v for v in data["variants"] if v["id"] == variant), None)
+            if v is None:
+                raise RuntimeError(f"no variant {variant}")
+            proc = subprocess.run(pv.review_command(who, model), cwd=self.ws, input=pv.review_prompt(self.ws, v),
+                                  capture_output=True, text=True, timeout=pv.REVIEW_TIMEOUT, start_new_session=True)
+            res = self._parse(who, proc.stdout, proc.stderr)
+            if res.get("is_error"):
+                raise RuntimeError(str(res.get("result")))
+            findings = pv.parse_findings(res.get("result"))
+            if not findings:
+                error = "the answer has no findings"
+        except subprocess.TimeoutExpired:
+            error = f"timeout after {pv.REVIEW_TIMEOUT} s"
+        except (RuntimeError, OSError, json.JSONDecodeError) as exc:
+            error = str(exc)[:300]
+        by = f"{who} · друга думка"
+        for f in findings:
+            give_advice(self.ws, {**f, "variant": variant}, by)
+        with self.lock:
+            self.refresh()
+            self.done.add(r["id"])
+            self.save("done")
+        self.reviewing.discard(r["id"])
+        total = res.get("total_cost_usd")
+        append_jsonl(state_dir(self.ws) / "runs.jsonl", {
+            "run": r["id"], "at": now(), "seconds": round(time.time() - started), "provider": who,
+            "session": None, "context": None, "session_cost_usd": None,
+            "cost_usd": round(float(total), 6) if isinstance(total, (int, float)) else None,
+            **({"tokens": res["tokens"]} if res.get("tokens") else {}), "error": error})
+        label = pv.review_label(who, model)
+        append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "error": bool(error), "text":
+                     f"{label} про {variant}: зауважень {len(findings)}" if not error else
+                     f"{label} про {variant}: відповідь без зауважень у потрібному форматі"
+                     if error == "the answer has no findings" else f"{label} про {variant}: {error}"})
+        self.on_change()
+        event = {"type": "review/finished", "review": r["id"], "advice": len(findings),
+                 "seconds": round(time.time() - started)}
+        return {**event, "type": "review/failed", "error": error} if error else event
+
+    def _record_run(self, res: dict | None, code, provider: str = "claude") -> None:
+        """One line per run in runs.jsonl, failed runs included: its context and what it cost (D6); a Codex run
+        records its tokens, its cost is unknown (review lanes-provider D4)."""
         res = res if isinstance(res, dict) else {}
         session = res.get("session_id")
         total = res.get("total_cost_usd")
         total = float(total) if isinstance(total, (int, float)) else None
-        previous = None
+        previous, previous_tokens = None, None
         for line in read_jsonl(state_dir(self.ws) / "runs.jsonl"):
             if session and line.get("session") == session and line.get("session_cost_usd") is not None:
                 previous = line["session_cost_usd"]
-        append_jsonl(state_dir(self.ws) / "runs.jsonl", {
-            "run": self.run_no, "at": now(), "seconds": round(time.time() - getattr(self, "started_at", time.time())),
-            "session": session, "context": context_tokens(res) if res else None,
-            "session_cost_usd": total, "cost_usd": px.run_cost(total, previous),
-            "error": (self.error or "")[:200] or None})
+            if session and line.get("session") == session and line.get("session_tokens"):
+                previous_tokens = line["session_tokens"]
+        row = {"run": self.run_no, "at": now(), "seconds": round(time.time() - getattr(self, "started_at", time.time())),
+               "provider": provider, "session": session, "context": context_tokens(res) if res else None,
+               "session_cost_usd": total, "cost_usd": px.run_cost(total, previous),
+               "error": (self.error or "")[:200] or None}
+        if res.get("tokens"):
+            row.update(session_tokens=res["tokens"], tokens=pv.run_tokens(res["tokens"], previous_tokens))
+        append_jsonl(state_dir(self.ws) / "runs.jsonl", row)
 
     def status(self) -> dict:
         """agent.status.json: what the board shows about the agent process."""
@@ -975,11 +1109,15 @@ class Agent:
 def context_full(res: dict) -> bool:
     """The prompt no longer fits the model's context window. Only Claude Code's "Prompt is too long" says so; another
     blocking limit (a usage limit) is an ordinary failure that keeps the session (review 2026-12-14 D2)."""
+    if res.get("provider") == "codex":
+        return pv.codex_context_full(str(res.get("result")))
     return "prompt is too long" in str(res.get("result")).lower()
 
 
 def context_tokens(res: dict) -> int:
     """The size of the session's context: what the last model request of the run carried."""
+    if res.get("provider") == "codex":
+        return int(res.get("context_tokens") or 0)
     usage = res.get("usage") or {}
     last = (usage.get("iterations") or [usage])[-1]
     return sum(int(last.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
@@ -1190,6 +1328,46 @@ def set_context_limit(ws: Path, limit_k, client: str | None = None, default_k: i
     return events
 
 
+def choose_provider(ws: Path, provider: str, client: str | None = None, by: str = "host",
+                    settings: dict | None = None) -> list[dict]:
+    """choose-agent-provider: Claude Code or Codex for this meeting, kept in agent.yaml; the run under way finishes
+    with its provider, the next run uses the new one (review lanes-provider D1)."""
+    path = state_dir(ws) / "agent.yaml"
+    with state_lock(ws):
+        st = read_yaml(path, {})
+        st = st if isinstance(st, dict) else {}
+        state = {"provider": st.get("provider") or pv.project_default(settings),
+                 "installed": {p: pv.installed(p) for p in pv.PROVIDERS}}
+        events = pv.decide_choose(state, {"provider": provider, "client": client, "by": by})
+        if events or by == "serve":
+            st["provider"] = provider
+            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+    for e in events:
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text":
+                     f"агент на цій зустрічі: {pv.LABELS[e['provider']]} (з наступного запуску)"})
+    return events
+
+
+def ask_review(ws: Path, variant: str, client: str | None = None, settings: dict | None = None) -> list[dict]:
+    """ask-second-opinion: the request goes through requests.jsonl, so the agent process runs it."""
+    st = read_yaml(state_dir(ws) / "agent.yaml", {})
+    st = st if isinstance(st, dict) else {}
+    done = set(st.get("done") or [])
+    reviews = [r for r in read_jsonl(ws / "requests.jsonl") if r.get("kind") == "review"]
+    provider = st.get("provider") or pv.project_default(settings)
+    state = {"variants": [v["id"] for v in load(ws)["variants"]],
+             "under_way": [r.get("variant") for r in reviews if r.get("id") not in done],
+             "reviewer": pv.reviewer(provider, settings), "next_id": f"rv-{len(reviews) + 1}",
+             "installed": {p: pv.installed(p) for p in pv.PROVIDERS}}
+    events = pv.decide_ask_review(state, {"variant": variant, "client": client})
+    for e in events:
+        append_jsonl(ws / "requests.jsonl", {"id": e["review"], "kind": "review", "at": now(), "variant": e["variant"],
+                                             "provider": e["provider"], "model": e["model"]})
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text":
+                     f"{pv.review_label(e['provider'], e['model'])} про {e['variant']}: запитано"})
+    return events
+
+
 def usage(ws: Path, agent: "Agent", status: dict) -> dict:
     """The private panel's session size and meeting cost (show-agent-usage)."""
     return px.usage_view(read_jsonl(state_dir(ws) / "runs.jsonl"), agent.run_no, int(status.get("context") or 0),
@@ -1332,8 +1510,11 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         render_all(data, ws)
         agent.refresh()
         a = agent.view()
+        other = next(p for p in pv.PROVIDERS if p != agent.provider)
         data["agent"] = {**a, **px.agent_view(px.snapshot(ws, "agent"), paused=not a["enabled"],
-                                              waiting={"requests": a["pending"], "lines": a["heard"]})}
+                                              waiting={"requests": a["pending"], "lines": a["heard"]},
+                                              provider=agent.provider,
+                                              offer=pv.LABELS[other] if pv.installed(other) else None)}
         data["usage"] = usage(ws, agent, px.snapshot(ws, "agent").get("status") or {})
         data["stage"] = {"view": stage.selected(ws), "revision": stage.latest(ws)[0], "error": stage_state["error"]}
         if startup["msg"] and data["agent"]["state"] in ("none", "died"):
@@ -1341,6 +1522,9 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         data["listen"] = {**px.listening_view(px.snapshot(ws, "listen")),
                           "available": bool(shutil.which("voice-to-clip"))}
         data["pending"] = agent.pending()
+        who, rmodel = pv.reviewer(agent.provider, agent.settings)
+        data["review"] = {"label": pv.review_label(who, rmodel), "available": pv.installed(who),
+                          "under_way": [r.get("variant") for r in agent.reviews()]}
         data["project"] = pj.project_status(project)
         data["indexing"] = dict(indexing)
         return data
@@ -1443,6 +1627,20 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
             "compare": [signals.get("left"), signals.get("right")] if signals.get("cmp") else None})
         bump()
         return DatastarResponse(SSE.patch_signals({"ask": "", "flash": "Надіслано агенту"}))
+
+    async def review(request: Request):
+        """ask-second-opinion: the panel's «Друга думка» about the open variant tab."""
+        if not local(request):
+            return Response(status_code=403)
+        signals = await read_signals(request) or {}
+        try:
+            events = ask_review(ws, str(signals.get("tab") or ""), request.client.host if request.client else None,
+                                agent.settings)
+            msg = f"{pv.review_label(events[0]['provider'], events[0]['model'])}: запитано"
+        except DomainError as exc:
+            msg = str(exc)
+        bump()
+        return DatastarResponse(SSE.patch_signals({"flash": msg}))
 
     async def hear(request: Request):
         """Transcript lines typed or scripted on this computer (a test, or the fallback when voice-to-clip fails)."""
@@ -1607,6 +1805,12 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                 await asyncio.to_thread(actions[what])
             except DomainError as exc:
                 msg = str(exc)
+        elif what in ("provider-claude", "provider-codex"):
+            try:
+                choose_provider(ws, what.split("-", 1)[1], client, "host", agent.settings)
+            except DomainError as exc:
+                msg = str(exc)
+            agent.refresh()
         elif what == "agent-reset":
             agent.reset()
             msg = "Наступний запуск агента почне нову сесію"
@@ -1744,6 +1948,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
 
     routes = [Route("/", page), Route("/updates", updates), Route("/svg/{key}.svg", svg),
               Route("/static/{name}", static), Route("/ask", ask, methods=["POST"]),
+              Route("/review", review, methods=["POST"]),
               Route("/status/{vid}/{status}", set_status, methods=["POST"]),
               Route("/control/{what}", control, methods=["POST"]), Route("/hear", hear, methods=["POST"]),
               Route("/export", export), Route("/type/{type}", choose_type, methods=["POST"]),
@@ -1785,7 +1990,8 @@ def agent_command(ws: Path, args, sources: list[Path], project: Path | None, set
             processed = int(st.get("processed_until") or 0)
             view = px.agent_view(px.snapshot(ws, "agent"), paused=bool(st.get("paused")),
                                  waiting={"requests": len([r for r in read_jsonl(ws / "requests.jsonl")
-                                                           if r.get("id") not in set(st.get("done") or [])]),
+                                                           if r.get("id") not in set(st.get("done") or [])
+                                                           and r.get("kind") != "review"]),
                                           "lines": max(0, len(read_transcript(ws)) - processed)})
             print(f"agent: {view['agent']}" + (f"  pid {view['pid']}" if view["pid"] else "")
                   + f"  waiting: {view['waiting']['requests']} requests, {view['waiting']['lines']} lines"
@@ -1891,6 +2097,8 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--source", type=Path, action="append", default=[],
                    help="read-only source folder for the agent, repeatable (default: the workspace's parent)")
     s.add_argument("--no-agent", action="store_true", help="do not start the agent process (it may run already)")
+    s.add_argument("--provider", choices=pv.PROVIDERS, help="the agent for this meeting: claude or codex (default: "
+                   "agent.provider in the project settings, else claude)")
     s.add_argument("--project", type=Path, help="project repository with .arch-meeting-settings.yaml (default: "
                                                  "`project` in board.yaml, else the nearest parent with the file)")
     g = sub.add_parser("agent", help="the agent as its own process: start, stop, pause, status")
@@ -1947,8 +2155,11 @@ def main(argv: list[str] | None = None) -> int:
     gr = sub.add_parser("grade", help="replay a scripted meeting through the real agent and check it (costs money)")
     gr.add_argument("fixture", type=Path, nargs="?", help="fixture folder: transcript.md, expect.yaml, [workspace/]")
     gr.add_argument("--recorded", action="store_true", help="release lines at their transcript times (latency)")
-    gr.add_argument("--model", default=os.environ.get("ARCH_MEETING_MODEL", "sonnet"))
+    gr.add_argument("--model", help="the model (default: sonnet for claude, Codex's configured model for codex)")
+    gr.add_argument("--provider", choices=pv.PROVIDERS, default="claude", help="the agent to grade (default claude)")
     gr.add_argument("--max-cost", type=float, default=30.0, help="stop above this many dollars (default 30)")
+    gr.add_argument("--max-tokens", type=float, default=20e6,
+                    help="stop above this many tokens, for a provider that reports no cost (default 20M)")
     gr.add_argument("--compare", nargs="+", metavar="GRADE", help="print saved grades side by side")
     gr.add_argument("--out", type=Path, default=Path(".arch-meeting") / "grades", help="where reports go")
     args = ap.parse_args(argv)
@@ -1962,8 +2173,9 @@ def main(argv: list[str] | None = None) -> int:
         if not args.fixture:
             ap.error("grade needs a fixture folder (or --compare GRADE …)")
         try:
-            return grading.run(args.fixture, "recorded" if args.recorded else "accelerated", args.model,
-                               args.max_cost, args.out)
+            model = args.model or (os.environ.get("ARCH_MEETING_MODEL", "sonnet") if args.provider == "claude" else None)
+            return grading.run(args.fixture, "recorded" if args.recorded else "accelerated", model,
+                               args.max_cost, args.out, args.provider, int(args.max_tokens))
         except DomainError as exc:
             print(f"arch-meeting grade: {exc}", file=sys.stderr)
             return 2
@@ -2045,6 +2257,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "agent":
         return agent_command(ws, args, sources, project, settings)
     import uvicorn
+    if args.provider:
+        try:
+            choose_provider(ws, args.provider, by="serve", settings=settings)
+        except DomainError as exc:
+            ap.error(str(exc))
     app = make_app(ws, args.model, sources, not args.no_agent, project, settings)
     url = f"http://{args.host}:{args.port}/"
     print(f"arch-meeting: {url}  workspace {ws}  agent model {args.model}  {diagrams.summary_line()}")

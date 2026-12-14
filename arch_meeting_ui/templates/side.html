@@ -25,6 +25,7 @@
                 data-on:keydown="evt.ctrlKey && evt.key == 'Enter' && (evt.preventDefault(), el.form.requestSubmit())"></textarea>
       <div class="row">
         <button class="btn primary" type="submit">Надіслати (Ctrl+Enter)</button>
+        {% if review.available %}<button class="btn ghost" type="button" title="Інший агент один раз читає відкритий варіант; зауваження з'являться в порадах" data-show="!$cmp" data-on:click="@post('/review')">{{ review.label }}</button>{% endif %}
         <span class="muted" data-text="$cmp ? ('контекст: ' + $left + ' ⇆ ' + $right) : ('контекст: ' + $tab)"></span>
       </div>
     </form>
@@ -67,7 +68,10 @@
   </section>
 
   <section class="card">
-    <h2>Агент <span class="muted">({{ agent.model }})</span></h2>
+    <h2>Агент <span class="muted">({{ agent.model }})</span>
+      <span class="provider small">
+        {% for p, label in [('claude', 'Claude'), ('codex', 'Codex')] %}{% if agent.provider_switch.value == p %}<b>{{ label }}</b>{% elif agent.provider_switch.offer == label %}<button class="btn ghost small" title="Наступні запуски — {{ label }}; сесія кожного агента зберігається" data-on:click="@post('/control/provider-{{ p }}')">{{ label }}</button>{% endif %}{% if loop.first and agent.provider_switch.offer %} | {% endif %}{% endfor %}
+      </span></h2>
     {% if agent.attached %}
     <p>Підключена сесія <b>{{ agent.attached.client }}</b> з {{ agent.attached.at }}{% if agent.attached.last_call %}, останній виклик {{ agent.attached.last_call }}{% endif %}</p>
     <div class="row"><button class="btn" data-on:click="@post('/control/detach')">Відключити</button></div>
@@ -85,7 +89,7 @@
       {% if (agent.heard or 'Обробити розмову зараз' in agent.buttons) and agent.pid and not agent.running %}<button class="btn ghost" data-on:click="@post('/control/agent-now')">Обробити розмову зараз</button>{% endif %}
       {% if agent.auto %}<button class="btn ghost" title="Розмова сама запускає агента" data-on:click="@post('/control/auto-off')">Авто: так</button>
       {% else %}<button class="btn ghost" data-on:click="@post('/control/auto-on')">Авто: ні</button>{% endif %}
-      <button class="btn ghost" title="Почати нову сесію Claude" data-on:click="@post('/control/agent-reset')">Нова сесія</button>
+      <button class="btn ghost" title="Почати нову сесію агента" data-on:click="@post('/control/agent-reset')">Нова сесія</button>
     </div>
     <div class="pace" title="Рядки розмови без запиту запускають агента після паузи в розмові або після стількох рядків — що настане раніше">
       <label>Пауза <input type="range" min="1" max="60" data-bind:quiet data-on:change="@post('/control/pace')"> <b data-text="$quiet + ' с'"></b></label>

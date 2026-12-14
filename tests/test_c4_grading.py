@@ -420,7 +420,8 @@ def test_report_compare():
     other = {**RESULT, "grade": "g-3", "model": "haiku",
              "checkpoints": [{"checkpoint": 1, "passed": True, "failures": []}],
              "runs": [{"run": 1, "seconds": 70, "cost_usd": 0.20}]}
-    assert grading.compare([RESULT, other]) == [
+    keys = ("grade", "model", "checkpoints", "seconds", "cost")
+    assert [{k: row[k] for k in keys} for row in grading.compare([RESULT, other])] == [
         {"grade": "g-1", "model": "sonnet", "checkpoints": "1/2", "seconds": 76, "cost": "$0.59"},
         {"grade": "g-3", "model": "haiku", "checkpoints": "1/2", "seconds": 70, "cost": "$0.20"}]
 
@@ -431,3 +432,11 @@ def test_report_no_transcript(tmp_path):
     text = grading.save(RESULT, tmp_path).read_text(encoding="utf-8")
     for line in transcript.splitlines():
         assert line.split(": ", 1)[1][:30] not in text
+
+
+@scenario("show-grade-report", "two reports of the same fixture are compared run against run")
+def test_compare_saved_reports(tmp_path):
+    saved = json.loads(grading.save(RESULT, tmp_path).read_text(encoding="utf-8"))
+    old = {**saved, "checkpoints": 2, "passed": 1}            # a report saved before 0.8.0
+    rows = grading.compare([saved, old])
+    assert [r["checkpoints"] for r in rows] == ["1/2", "1/2"] and rows[0]["cost"] == "$0.59"
