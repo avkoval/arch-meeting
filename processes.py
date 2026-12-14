@@ -79,6 +79,47 @@ def decide_set_paused(state: dict, command: dict) -> list[dict]:
     return [{"type": "agent/resumed"}] if state.get("paused") else []
 
 
+CONTEXT_LIMIT_K = (100, 800, 50)       # the panel's context-limit slider: from, to, step (review 2026-12-14 D5)
+
+
+def decide_set_context_limit(state: dict, command: dict) -> list[dict]:
+    """state: limit_k in force; command: limit_k, client. The limit holds for this meeting only (agent.yaml); the
+    project settings keep their default."""
+    _local(command.get("client"))
+    low, high, step = CONTEXT_LIMIT_K
+    try:
+        k = int(command.get("limit_k"))
+    except (TypeError, ValueError):
+        raise DomainError("invalid", "the context limit is a number of thousand tokens") from None
+    k = min(high, max(low, round(k / step) * step))
+    return [] if k == state.get("limit_k") else [{"type": "agent/context-limit-set", "limit_k": k}]
+
+
+def run_cost(total: float | None, previous: float | None) -> float | None:
+    """What one run cost: Claude Code's total_cost_usd is the running total of the session, so a run costs its
+    growth; the first run of a session (or a total below the last one seen) costs the whole total."""
+    if total is None:
+        return None
+    if previous is None or total < previous:
+        return round(total, 6)
+    return round(total - previous, 6)
+
+
+def usage_view(runs: list[dict], total_runs: int, context: int, limit_k: int, session: bool) -> dict:
+    """The private panel's line about the session's size and the meeting's cost (review 2026-12-14 D7).
+    runs: the lines of runs.jsonl; total_runs: runs counted in agent.yaml."""
+    low, high, step = CONTEXT_LIMIT_K
+    text = (f"сесія: {round(context / 1000)} тис. токенів з {limit_k}" if session and context
+            else "сесія: нова")
+    costs = [r["cost_usd"] for r in runs if r.get("cost_usd") is not None]
+    meeting = None
+    if costs:
+        total, covered = sum(costs), max(total_runs, len(runs))
+        meeting = (f"зустріч: ${total:.2f}" if len(costs) >= covered
+                   else f"зустріч: від ${total:.2f} ({len(costs)} з {covered} запусків)")
+    return {"session": text, "meeting": meeting, "slider": {"value": limit_k, "from": low, "to": high, "step": step}}
+
+
 def decide_listening_start(state: dict, command: dict) -> list[dict]:
     """state: pid, alive, voice_to_clip (on PATH), recording (folder of the running recording or None), folder and
     cursor (where this workspace stopped); command: mode (attach | record), client."""
@@ -136,12 +177,16 @@ def agent_view(snap: dict, paused: bool = False, waiting: dict | None = None) ->
         return {**base, "state": "paused", "pid": pid, "agent": "на паузі", "buttons": ["Увімкнути", "Зупинити агента"]}
     text = f"працює з {_hhmm(rec.get('at'))}"
     running = status.get("state") == "running"
+    buttons = ["Пауза", "Зупинити агента"]
     if running:
         text += f" · запуск {status.get('run')} триває"
+    elif status.get("fails") and status.get("next_try_at"):     # after failed runs: when the next try starts (D4)
+        text = f"невдалих запусків підряд: {status['fails']} · наступна спроба о {status['next_try_at'][-8:]}"
+        buttons = ["Обробити розмову зараз", *buttons]
     elif status.get("last"):
         text += f" · останній запуск {_hhmm(status['last'])}"
     return {**base, "state": "running" if running else "waiting", "pid": pid, "running": running, "agent": text,
-            "started": status.get("started"), "buttons": ["Пауза", "Зупинити агента"]}
+            "started": status.get("started"), "buttons": buttons}
 
 
 def listening_view(snap: dict) -> dict:

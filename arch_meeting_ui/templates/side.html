@@ -75,7 +75,7 @@
       {% if 'Пауза' in agent.buttons %}<button class="btn ghost" data-on:click="@post('/control/agent-off')">Пауза</button>{% endif %}
       {% if 'Увімкнути' in agent.buttons %}<button class="btn" data-on:click="@post('/control/agent-on')">Увімкнути</button>{% endif %}
       {% if 'Зупинити агента' in agent.buttons %}<button class="btn ghost" data-on:click="confirm('Зупинити процес агента? Запуск, що триває, буде перервано.') && @post('/control/agent-kill')">Зупинити агента</button>{% endif %}
-      {% if agent.heard and agent.pid and not agent.running %}<button class="btn ghost" data-on:click="@post('/control/agent-now')">Обробити розмову зараз</button>{% endif %}
+      {% if (agent.heard or 'Обробити розмову зараз' in agent.buttons) and agent.pid and not agent.running %}<button class="btn ghost" data-on:click="@post('/control/agent-now')">Обробити розмову зараз</button>{% endif %}
       {% if agent.auto %}<button class="btn ghost" title="Розмова сама запускає агента" data-on:click="@post('/control/auto-off')">Авто: так</button>
       {% else %}<button class="btn ghost" data-on:click="@post('/control/auto-on')">Авто: ні</button>{% endif %}
       <button class="btn ghost" title="Почати нову сесію Claude" data-on:click="@post('/control/agent-reset')">Нова сесія</button>
@@ -83,6 +83,10 @@
     <div class="pace" title="Рядки розмови без запиту запускають агента після паузи в розмові або після стількох рядків — що настане раніше">
       <label>Пауза <input type="range" min="1" max="60" data-bind:quiet data-on:change="@post('/control/pace')"> <b data-text="$quiet + ' с'"></b></label>
       <label>або рядків <input type="number" min="1" max="30" data-bind:batch data-on:change="@post('/control/pace')"></label>
+    </div>
+    <p class="muted small usage">{{ usage.session }}{% if usage.meeting %} · {{ usage.meeting }}{% endif %}</p>
+    <div class="pace" title="Розмір сесії, після якого наступний запуск почне нову сесію; лише для цієї зустрічі, типове значення — у налаштуваннях проєкту">
+      <label>Ліміт контексту <input type="range" min="{{ usage.slider.from }}" max="{{ usage.slider.to }}" step="{{ usage.slider.step }}" data-bind:ctxk data-on:change="@post('/control/context-limit')"> <b data-text="$ctxk + ' тис.'"></b></label>
     </div>
   </section>
 

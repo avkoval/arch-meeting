@@ -10,7 +10,7 @@
   (() => { try { const t = localStorage.getItem('am-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {} })();
 </script>
 </head>
-<body data-signals="{tab: '{{ first }}', cmp: false, left: '{{ left }}', right: '{{ right }}', zoom: '', zl: 0, _drag: null, ask: '', flash: '', beat: 0, quiet: {{ quiet }}, batch: {{ batch }}, _side: true, _onlytab: false, _src: false}"
+<body data-signals="{tab: '{{ first }}', cmp: false, left: '{{ left }}', right: '{{ right }}', zoom: '', zl: 0, _drag: null, ask: '', flash: '', beat: 0, quiet: {{ quiet }}, batch: {{ batch }}, ctxk: {{ ctxk }}, _side: true, _onlytab: false, _src: false}"
       data-init="(h => h && ($tab = h))(decodeURIComponent(location.hash.slice(1))); try { $_side = localStorage.getItem('am-side') != '0' } catch (e) {}"
       data-effect="history.replaceState(null, '', '#' + $tab); try { localStorage.setItem('am-side', $_side ? '1' : '0') } catch (e) {}"
       data-on:keydown__window.capture="!$zoom && !evt.ctrlKey && !evt.metaKey && !evt.altKey && !['TEXTAREA', 'INPUT', 'SELECT'].includes(evt.target.tagName) && 'AaФф'.includes(evt.key) && evt.key.length == 1 && (evt.preventDefault(), $_side = !$_side)"

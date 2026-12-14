@@ -445,6 +445,7 @@ class Agent:
         self.proc: subprocess.Popen | None = None
         self.fails, self.retry_at = 0, 0.0   # failed runs in a row and when the next try may start
         self.context = 0                     # tokens the session's last request carried
+        self.prompt_index_kb = None          # the size of the project index the last prompt carried in full
         threading.Thread(target=self._loop, daemon=True).start()
 
     def refresh(self, st: dict | None = None) -> None:
@@ -463,13 +464,14 @@ class Agent:
         self.enabled = not st.get("paused", False)
         self.auto = st.get("auto", True)           # transcript lines start runs by themselves
         self.run_now = bool(st.get("run_now"))
+        self.context_limit_k = st.get("context_limit_k")   # the host's slider for this meeting (review 2026-12-14 D5)
 
     def save(self, *keys: str) -> None:
         """Write the named fields (all when none are named) into agent.yaml, keeping what the other process wrote."""
         values = {"session": self.session, "done": sorted(self.done), "quiet": self.quiet, "batch": self.batch,
                   "pace_by_host": self.pace_by_host, "runs": self.run_no, "index_sent": self.index_sent,
                   "processed_until": self.processed, "paused": not self.enabled, "auto": self.auto,
-                  "run_now": self.run_now}
+                  "run_now": self.run_now, "context_limit_k": self.context_limit_k}
         path = state_dir(self.ws) / "agent.yaml"
         with state_lock(self.ws):
             st = read_yaml(path, {})
@@ -552,12 +554,30 @@ class Agent:
             with contextlib.suppress(Exception):
                 self.refresh()
             if self._due():
-                try:
-                    self._run()
-                except Exception as exc:          # keep the loop alive whatever happens
-                    self.error = f"{type(exc).__name__}: {exc}"
-                    self.running = False
-                    self.on_change()
+                self._step()
+
+    def _step(self):
+        """One run; an exception before or around the CLI (no claude, a broken workspace) counts as a failed run and
+        waits like one (review 2026-12-14 D3); the items stay in the inbox."""
+        try:
+            self._run()
+        except Exception as exc:          # keep the loop alive whatever happens
+            self.error = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}"
+            self.running = False
+            self._backoff()
+            append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "error": True, "text": self.error})
+            self._log_backoff()
+            self.on_change()
+
+    def _backoff(self):
+        """The same error again at once is likely: wait 10 s, 20 s … 5 min."""
+        self.fails += 1
+        self.retry_at = time.time() + min(300, 10 * 2 ** (self.fails - 1))
+
+    def _log_backoff(self, what: str = ""):
+        append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                     f"{what}Невдалий запуск підряд: {self.fails}; наступна спроба через "
+                     f"{self.retry_at - time.time():.0f} с"})
 
     def stop(self):
         """The agent process is asked to end (SIGTERM): the current run is killed and its items stay in the inbox."""
@@ -665,6 +685,7 @@ class Agent:
 
     def _prompt(self, requests: list[dict], lines: list[dict]) -> str:
         data = load(self.ws)
+        self.prompt_index_kb = None
         variants = "\n".join(f"- {v['id']} [{v['kind']}, {v['status']}] {v['title']} — diagrams: "
                              f"{', '.join(d['file'] for d in v['diagrams']) or 'none'}" for v in data["variants"])
         sections = "\n".join(f"- sections/{sec['id']}.yaml ({sec['title']}): {len(sec['items'])} items"
@@ -688,6 +709,7 @@ class Agent:
                 if not self.session or self.index_sent != stamp:
                     parts.append(f"Project index ({index}):\n" + index.read_text(encoding="utf-8"))
                     self.index_pending = stamp
+                    self.prompt_index_kb = round(index.stat().st_size / 1024)
                 else:
                     parts.append(f"Project index: {index} — unchanged since you read it earlier in this session; "
                                  "re-read the file when you need it.")
@@ -711,9 +733,13 @@ class Agent:
                      "changed.")
         return "\n\n".join(parts)
 
+    def limit_k(self) -> int:
+        """The context limit in force: the host's slider for this meeting, else the project default, else 300."""
+        k = self.context_limit_k or (self.settings.get("agent") or {}).get("max_context_k") or self.MAX_CONTEXT_K
+        return int(k)
+
     def max_context(self) -> int:
-        k = (self.settings.get("agent") or {}).get("max_context_k") or self.MAX_CONTEXT_K
-        return int(k) * 1000
+        return self.limit_k() * 1000
 
     def instructions(self) -> str:
         """AGENTS.md (common) plus the meeting type's own instructions."""
@@ -727,7 +753,7 @@ class Agent:
     def _command(self) -> list[str]:
         exe = shutil.which("claude")
         if not exe:
-            raise RuntimeError("claude is not on PATH")
+            raise RuntimeError("Claude Code (claude) not found")
         allowed = ["Read", "Write", "Edit", "Glob", "Grep", "Bash(arch-meeting:*)", "Bash(plantuml:*)", "Bash(d2:*)",
                    "Bash(dot:*)", "Bash(cp:*)", "Bash(mkdir:*)", "Bash(ls:*)", "Bash(pandoc:*)", "Bash(rg:*)",
                    "Bash(git log:*)", "Bash(git show:*)", "Bash(git grep:*)"]
@@ -749,7 +775,11 @@ class Agent:
         return cmd
 
     def _run(self):
+        if self.session and self.context >= self.max_context():   # past a limit lowered on the panel: not resumed
+            self.session, self.index_sent, self.context = None, None, 0
+            self.save("session", "index_sent")
         requests, lines, start = self.pending(), self.lines[:self.CHUNK], self.processed
+        resumed = bool(self.session)
         self.running, self.error, self.started = True, None, now()
         self.run_no += 1
         if self.run_now:
@@ -772,7 +802,7 @@ class Agent:
             err = "timeout after 900 s"
         code = self.proc.returncode
         (state_dir(self.ws) / "last-run.json").write_text(out or err or "", encoding="utf-8")
-        result, self.fresh, self.rolled = None, False, False
+        result, self.fresh, self.rolled, too_large, res = None, False, False, None, None
         if self.stopping:
             self.error = "the agent was stopped"
         else:
@@ -783,9 +813,14 @@ class Agent:
                 self.context = context_tokens(res) or self.context
                 if res.get("is_error"):
                     self.error = str(result or res.get("subtype"))
-                    if context_full(res):
+                    if context_full(res) and resumed:
                         self.session = None      # resuming it can only fail again: the next run starts a new one
                         self.fresh = True
+                    elif context_full(res):      # even a new session cannot take this prompt: wait, say why (D1)
+                        self.session = None
+                        too_large = ", ".join(filter(None, [
+                            f"індекс {self.prompt_index_kb} КБ" if self.prompt_index_kb else "",
+                            f"рядків {len(lines)}", f"запитів {len(requests)}"]))
                 elif self.session and self.context >= self.max_context():
                     self.session = None          # every resumed run pays for the whole context again
                     self.rolled = True
@@ -795,9 +830,9 @@ class Agent:
                     self.session = None          # a stale session: the next run starts fresh
             if code != 0 and not self.error:
                 self.error = f"exit code {code}: {(err or '').strip()[-300:]}"
-        if self.error and not self.fresh:    # the same error again at once is likely: wait 10 s, 20 s … 5 min
-            self.fails += 1
-            self.retry_at = time.time() + min(300, 10 * 2 ** (self.fails - 1))
+        self._record_run(res, code)
+        if self.error and not self.fresh:
+            self._backoff()
         else:
             self.fails, self.retry_at = 0, 0.0
         if not self.error:                   # a failed run leaves its requests and lines in the inbox
@@ -828,20 +863,36 @@ class Agent:
                          f"Контекст сесії досяг ліміту {self.max_context() // 1000} тис. токенів; наступний запуск "
                          "почне нову сесію"})
         elif self.error:
-            append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
-                         f"Невдалий запуск підряд: {self.fails}; наступна спроба через "
-                         f"{self.retry_at - time.time():.0f} с"})
+            self._log_backoff(f"Новий запит не вміщується: {too_large}; " if too_large else "")
         self.on_change()
+
+    def _record_run(self, res: dict | None, code) -> None:
+        """One line per run in runs.jsonl, failed runs included: its context and what it cost (D6)."""
+        res = res if isinstance(res, dict) else {}
+        session = res.get("session_id")
+        total = res.get("total_cost_usd")
+        total = float(total) if isinstance(total, (int, float)) else None
+        previous = None
+        for line in read_jsonl(state_dir(self.ws) / "runs.jsonl"):
+            if session and line.get("session") == session and line.get("session_cost_usd") is not None:
+                previous = line["session_cost_usd"]
+        append_jsonl(state_dir(self.ws) / "runs.jsonl", {
+            "run": self.run_no, "at": now(), "session": session, "context": context_tokens(res) if res else None,
+            "session_cost_usd": total, "cost_usd": px.run_cost(total, previous),
+            "error": (self.error or "")[:200] or None})
 
     def status(self) -> dict:
         """agent.status.json: what the board shows about the agent process."""
         return {"state": "running" if self.running else "waiting", "run": self.run_no, "started": self.started,
-                "last": self.last, "error": self.error, "context": self.context, "pid": os.getpid()}
+                "last": self.last, "error": self.error, "context": self.context, "session": bool(self.session),
+                "fails": self.fails, "next_try_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.retry_at))
+                if self.fails and self.retry_at else None, "pid": os.getpid()}
 
 
 def context_full(res: dict) -> bool:
-    """The resumed session no longer fits the model's context window (Claude Code: "Prompt is too long")."""
-    return res.get("terminal_reason") == "blocking_limit" or "prompt is too long" in str(res.get("result")).lower()
+    """The prompt no longer fits the model's context window. Only Claude Code's "Prompt is too long" says so; another
+    blocking limit (a usage limit) is an ordinary failure that keeps the session (review 2026-12-14 D2)."""
+    return "prompt is too long" in str(res.get("result")).lower()
 
 
 def context_tokens(res: dict) -> int:
@@ -1038,6 +1089,30 @@ def set_agent_paused(ws: Path, paused: bool, client: str | None = None) -> list[
     return events
 
 
+def set_context_limit(ws: Path, limit_k, client: str | None = None, default_k: int = Agent.MAX_CONTEXT_K) -> list[dict]:
+    """The panel's slider: the context limit for this meeting, kept in agent.yaml; the project settings keep their
+    default (review 2026-12-14 D5)."""
+    path = state_dir(ws) / "agent.yaml"
+    with state_lock(ws):
+        st = read_yaml(path, {})
+        st = st if isinstance(st, dict) else {}
+        events = px.decide_set_context_limit({"limit_k": st.get("context_limit_k") or default_k},
+                                             {"limit_k": limit_k, "client": client})
+        if events:
+            st["context_limit_k"] = events[0]["limit_k"]
+            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+    for e in events:
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people",
+                                        "text": f"ліміт контексту на цю зустріч: {e['limit_k']} тис. токенів"})
+    return events
+
+
+def usage(ws: Path, agent: "Agent", status: dict) -> dict:
+    """The private panel's session size and meeting cost (show-agent-usage)."""
+    return px.usage_view(read_jsonl(state_dir(ws) / "runs.jsonl"), agent.run_no, int(status.get("context") or 0),
+                         agent.limit_k(), bool(agent.session))
+
+
 def start_listening(ws: Path, mode: str, client: str | None = None) -> list[dict]:
     snap = px.snapshot(ws, "listen")
     st = read_yaml(state_dir(ws) / "listen.yaml", {})
@@ -1175,6 +1250,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         a = agent.view()
         data["agent"] = {**a, **px.agent_view(px.snapshot(ws, "agent"), paused=not a["enabled"],
                                               waiting={"requests": a["pending"], "lines": a["heard"]})}
+        data["usage"] = usage(ws, agent, px.snapshot(ws, "agent").get("status") or {})
         if startup["msg"] and data["agent"]["state"] in ("none", "died"):
             data["agent"]["error"] = startup["msg"]
         data["listen"] = {**px.listening_view(px.snapshot(ws, "listen")),
@@ -1239,7 +1315,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         first = ids[0] if data["variants"] else (data["sections"][0]["id"] if data["sections"] else "")
         return HTMLResponse(env.get_template("page.html").render(**data, first=first, left=tobe, right=prop,
                                                                  asset_rev=asset_rev, quiet=agent.quiet,
-                                                                 batch=agent.batch))
+                                                                 batch=agent.batch, ctxk=agent.limit_k()))
 
     closing = threading.Event()          # set on Ctrl-C: the open pages' streams end before uvicorn's grace period
 
@@ -1434,6 +1510,16 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
             agent.save("quiet", "batch", "pace_by_host")
             bump()
             return DatastarResponse(SSE.patch_signals({"quiet": agent.quiet, "batch": agent.batch}))
+        elif what == "context-limit":
+            signals = await read_signals(request) or {}
+            try:
+                set_context_limit(ws, signals.get("ctxk"), client,
+                                  (agent.settings.get("agent") or {}).get("max_context_k") or agent.MAX_CONTEXT_K)
+            except DomainError as exc:
+                msg = str(exc)
+            agent.refresh()
+            bump()
+            return DatastarResponse(SSE.patch_signals({"ctxk": agent.limit_k(), "flash": msg}))
         elif what == "detach":
             with contextlib.suppress(DomainError):
                 agent.detach(None, "host")

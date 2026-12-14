@@ -40,7 +40,7 @@ def git(*args, cwd):
 @pytest.fixture
 def project(tmp_path):
     """A small project repository with documents, code and settings (GitLab via glab)."""
-    p = tmp_path / "od-portal"
+    p = tmp_path / "acme-portal"
     (p / "docs").mkdir(parents=True)
     (p / "plan").mkdir()
     (p / "src" / "export").mkdir(parents=True)
@@ -49,8 +49,8 @@ def project(tmp_path):
     (p / "plan" / "estimate.org").write_text("* Оцінка\n120 год.\n")
     (p / "src" / "export" / "views.py").write_text("def export(request):\n" + "    pass\n" * 100)
     (p / ".arch-meeting-settings.yaml").write_text(
-        "project: od-portal\ndefault_type: daily\ndocs: [docs, plan]\ncode:\n  - {name: portal, path: .}\n"
-        "tracker:\n  kind: gitlab\n  project: od/portal\n  access: cli\n  cli: glab\n"
+        "project: acme-portal\ndefault_type: daily\ndocs: [docs, plan]\ncode:\n  - {name: portal, path: .}\n"
+        "tracker:\n  kind: gitlab\n  project: acme/portal\n  access: cli\n  cli: glab\n"
         "index:\n  max_kb: 30\n  exclude: ['**/node_modules', '*.pdf']\n")
     git("init", "-q", cwd=p)
     return p

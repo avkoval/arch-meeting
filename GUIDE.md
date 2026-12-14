@@ -52,7 +52,7 @@ arch-meeting setup ~/dev/my-project            # scan only (10–20 s)
 arch-meeting setup ~/dev/my-project --agent    # plus a headless agent that reads README/CLAUDE.md (1–3 min)
 ```
 
-The setup looks at the git remote (GitLab / GitHub), ticket ids in commit messages (`ODP-41` → YouTrack or Jira), which
+The setup looks at the git remote (GitLab / GitHub), ticket ids in commit messages (`ACP-41` → YouTrack or Jira), which
 CLIs are installed and logged in, which MCP servers you have, and which folders hold documents. It writes a draft with
 comments: `# ПЕРЕВІРТЕ` marks a guess to confirm, `# ? …` a question it could not answer. An existing settings file is
 never overwritten; the new draft goes next to it as `.arch-meeting-settings.yaml.new`. It also adds
@@ -61,15 +61,15 @@ never overwritten; the new draft goes next to it as `.arch-meeting-settings.yaml
 ### 1.2 Review the file
 
 ```yaml
-project: od-portal
+project: acme-portal
 default_type: feature          # architecture | generic | daily | feature | demo | estimate | incident
 docs: [docs, plan]             # folders with requirements (ТЗ), estimates, decisions: .org .md .txt .rst .adoc .docx
 code:
   - {name: portal, path: .}                                              # this repository
-  - {name: backend, path: ../od-backend, repo: "git@gitlab.example.org:od/backend.git"}   # code elsewhere
+  - {name: backend, path: ../acme-backend, repo: "git@gitlab.example.org:acme/backend.git"}   # code elsewhere
 tracker:
   kind: gitlab                 # youtrack | gitlab | github | jira
-  project: od/portal           # GitLab/GitHub path, or the YouTrack/Jira project key
+  project: acme/portal           # GitLab/GitHub path, or the YouTrack/Jira project key
   access: cli                  # cli (glab, gh, jira) or mcp
   cli: glab
   # access: mcp
@@ -115,7 +115,7 @@ The agent reads code to find what a decision would break. Three cases:
    ```yaml
    # .arch-meeting-settings.local.yaml (next to the settings, not committed)
    code:
-     backend: ~/work/od/backend
+     backend: ~/work/acme/backend
    ```
 
 3. **The code is not on your computer** — give the entry a `repo` address and let the tool clone it for the meetings:

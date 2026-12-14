@@ -23,17 +23,17 @@ def no_tracker(tracker, limit=200):
 
 @scenario("draft-project-settings", "the setup finds the tracker from the git remote and the installed tool")
 def test_draft_gitlab():
-    d = pj.draft({"name": "od-portal", "remote": "git@gitlab.example.org:od/portal.git", "tools": ["glab"],
+    d = pj.draft({"name": "acme-portal", "remote": "git@gitlab.example.org:acme/portal.git", "tools": ["glab"],
                   "doc_folders": ["docs", "plan"]})
-    assert d["tracker"] == {"kind": "gitlab", "project": "od/portal", "access": "cli", "cli": "glab"}
-    assert d["docs"] == ["docs", "plan"] and d["settings"]["code"] == [{"name": "od-portal", "path": "."}]
+    assert d["tracker"] == {"kind": "gitlab", "project": "acme/portal", "access": "cli", "cli": "glab"}
+    assert d["docs"] == ["docs", "plan"] and d["settings"]["code"] == [{"name": "acme-portal", "path": "."}]
     assert d["settings"]["default_type"] == "generic" and d["to_confirm"] == ["default_type"]
 
 
 @scenario("draft-project-settings", "ticket ids in commit messages and a connected MCP server point to YouTrack")
 def test_draft_youtrack():
-    d = pj.draft({"commit_ids": ["ODP-41", "ODP-57"], "mcp_servers": {"claude.ai YouTrack": True}, "tools": []})
-    assert d["tracker"] == {"kind": "youtrack", "project": "ODP", "access": "mcp", "mcp_server": "claude.ai YouTrack"}
+    d = pj.draft({"commit_ids": ["ACP-41", "ACP-57"], "mcp_servers": {"claude.ai YouTrack": True}, "tools": []})
+    assert d["tracker"] == {"kind": "youtrack", "project": "ACP", "access": "mcp", "mcp_server": "claude.ai YouTrack"}
 
 
 @scenario("draft-project-settings", "with both an MCP server and a command-line tool the one that needs no extra login is chosen")
@@ -46,7 +46,7 @@ def test_draft_prefers_logged_in():
 
 @scenario("draft-project-settings", "with --agent a headless run reads README and CLAUDE.md and fills what the scan could not, with reasons")
 def test_draft_agent():
-    agent = {"tracker": {"kind": "jira", "project": "ODP", "access": "cli", "cli": "jira"},
+    agent = {"tracker": {"kind": "jira", "project": "ACP", "access": "cli", "cli": "jira"},
              "reasons": {"tracker": ["README.md:L12 links to Jira"]}, "docs": ["docs"]}
     d = pj.draft({"remote": None, "tools": [], "agent": agent})
     assert d["helper"] == "agent" and d["tracker"]["kind"] == "jira"
@@ -64,9 +64,9 @@ def test_draft_questions():
 @scenario("draft-project-settings", "an existing settings file is not overwritten; the draft goes next to it")
 def test_draft_not_overwritten(project):
     before = (project / pj.SETTINGS).read_text()
-    path = pj.write_draft(project, pj.draft({"name": "od-portal", "tools": []}))
+    path = pj.write_draft(project, pj.draft({"name": "acme-portal", "tools": []}))
     assert path.name == ".arch-meeting-settings.yaml.new" and (project / pj.SETTINGS).read_text() == before
-    assert yaml.safe_load(path.read_text())["project"] == "od-portal"
+    assert yaml.safe_load(path.read_text())["project"] == "acme-portal"
     assert pj.LOCAL in (project / ".gitignore").read_text()
 
 
@@ -117,7 +117,7 @@ def _backend_settings(project, tmp_path, repo=True):
     git("commit", "-qm", "init", cwd=backend)
     text = (project / pj.SETTINGS).read_text().replace(
         "  - {name: portal, path: .}\n",
-        "  - {name: portal, path: .}\n  - {name: backend, path: ../od-backend"
+        "  - {name: portal, path: .}\n  - {name: backend, path: ../acme-backend"
         + (f", repo: '{backend}'" if repo else "") + "}\n")
     (project / pj.SETTINGS).write_text(text)
     return backend
@@ -277,7 +277,7 @@ def _built(project, at, **extra):
 def test_status(project):
     _built(project, "2026-12-04 09:10")
     view = pj.project_status(project, datetime.datetime(2026, 12, 4, 12, 0))
-    assert view["project"] == "od-portal" and view["tracker"] == "GitLab (glab)"
+    assert view["project"] == "acme-portal" and view["tracker"] == "GitLab (glab)"
     assert view["index"] == "85 документів, 37 тікетів, 2 год 50 хв тому" and view["buttons"] == ["Оновити індекс"]
 
 

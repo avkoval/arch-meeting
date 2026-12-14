@@ -34,30 +34,30 @@ docs:
 Each decision is a heading with a state: =TODO= (not reviewed), =COMMENTED= (feedback given, needs another pass),
 =ACCEPTED=, =REJECTED=. Feedback goes as text under the heading.
 
-** TODO D1 A plain folder name is a group after every labelled one, in the listed order
+** ACCEPTED D1 A plain folder name is a group after every labelled one, in the listed order
 =meetings= is ={path: meetings, label: meetings, priority: <after the largest given priority>}=; several plain names
 keep the order they are listed in. A list of plain names only gives one section per folder (it used to be one
 "Documents" section).
 
-** TODO D2 Groups with the same label share one section
+** ACCEPTED D2 Groups with the same label share one section
 Two folders labelled «Наші документи» appear as one section, at the higher of their priorities.
 
-** TODO D3 Shortening: lowest priority first, oldest first within a group
+** ACCEPTED D3 Shortening: lowest priority first, oldest first within a group
 Priority wins over age: an old customer requirement is kept in full while a new note of ours is cut to title and
 headings. Priority ties fall back to age.
 
-** TODO D4 Exclude patterns follow gitignore-like globbing
+** ACCEPTED D4 Exclude patterns follow gitignore-like globbing
 =*= and =?= stay inside one folder name, =**= spans any number of folders (also none), a pattern without =/= matches
 the file or folder name anywhere. A pattern that leaves no document of the configured folders is a check failure, not
 only a warning, because an empty index silently removes the agent's knowledge of the project.
 
-** TODO D5 The index goes into the session once, not into every run
+** ACCEPTED D5 The index goes into the session once, not into every run
 Found while indexing a real project (304 documents, 67 KB): runs resume one Claude session, so pasting the index into every run
 piled up a copy per run. Now the first run of a session gets the full index; later runs get its path with "unchanged
 since you read it", until the index is rebuilt (its file changes) or the session is reset. New scenario in
 =run-agent-batch=.
 
-** TODO D6 MCP ticket listing names the exact call
+** ACCEPTED D6 MCP ticket listing names the exact call
 =setup --check= and =index= list open tickets through a small headless run. Left to choose its own call, a Haiku run
 sometimes failed to load the deferred YouTrack tool and answered =[]=. Now the run is told the exact call per tracker
 kind (YouTrack: =search_issues project=KEY query='#Unresolved'=), runs on Sonnet, and is retried once; an empty or
@@ -65,9 +65,9 @@ refused answer is a check failure, not "0 tickets".
 
 * Open questions
 
-1. [@1]  Should the agent instructions (AGENTS.md) say how to weigh the groups — e.g. "when our documents contradict
+1. [@1]  Should the agent instructions (AGENTS.md) say how to weigh the groups — e.g. "when our documents contradict DECIDED: raise a gap
    the customer's requirements, raise a gap and treat the requirement as binding"? Not part of this round.
-2. [@2]  When titles alone exceed =max_kb= (the real project: 304 documents → 67 KB with every document shortened), should the
+2. [@2]  When titles alone exceed =max_kb= (the real project: 304 documents → 67 KB with every document shortened), should the DECIDED: yes
    lowest-priority groups be left out of the index entirely (a line "N documents in <folder>, not listed") so the top
    groups keep their summaries? Today every group ends up as titles only.
 

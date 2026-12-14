@@ -59,6 +59,11 @@ glossary:
   attach (listening): follow the recording that is already running, from the cursor kept for it, or from its first
     line when the recording is new to this workspace
   record (listening): start a new voice-to-clip recording and follow it from its first line
+  context limit: the session size (tokens the last request of a run carried) at which the runner closes the
+    session; the project default is agent.max_context_k in the project settings (300k), the host can change it
+    for the running meeting on the panel (context_limit_k in .arch-meeting/agent.yaml)
+  run cost: what one agent run cost, in USD — the growth of the session total (total_cost_usd) that Claude Code
+    reports for a resumed session; kept per run in .arch-meeting/runs.jsonl
   inbox files: requests.jsonl (requests not yet handled) and transcript.md (lines after processed_until in
     agent.yaml) — the only way requests and transcript lines reach the agent process
 chapters:
@@ -115,7 +120,7 @@ slices:
     gwt:
       - name: each variant folder is read with its diagram files
         given: []
-        when: {type: workspace/scan, workspace: meetings/od-2026-12-04,
+        when: {type: workspace/scan, workspace: meetings/acme-2026-12-04,
                folders: [as-is, to-be-tz, proposal-a]}
         then:
           - {type: workspace/variant-loaded, variant: as-is, kind: as-is, locked: true, diagrams: [containers.puml]}
@@ -351,15 +356,15 @@ slices:
       - name: the run gets the instructions of the meeting type and the project index
         given:
           - {type: meeting/type-chosen, type: daily}
-          - {type: meeting/project-linked, project: ~/dev/od-portal}
-          - {type: index/built, project: ~/dev/od-portal, file: .arch-meeting/index.md, size_kb: 22}
+          - {type: meeting/project-linked, project: ~/dev/acme-portal}
+          - {type: index/built, project: ~/dev/acme-portal, file: .arch-meeting/index.md, size_kb: 22}
           - {type: transcript/lines-received, lines: [t-50]}
         when: {type: agent/run, items: [t-50]}
         then: [{type: agent/run-started, run: 9, instructions: [AGENTS.md, agents/daily.md],
-                prompt_includes: [~/dev/od-portal/.arch-meeting/index.md], read_only: [docs, code]}]
+                prompt_includes: [~/dev/acme-portal/.arch-meeting/index.md], read_only: [docs, code]}]
       - name: a resumed run gets the index path, not the text again, until the index is rebuilt
         given:
-          - {type: index/built, project: ~/dev/od-portal, size_kb: 30}
+          - {type: index/built, project: ~/dev/acme-portal, size_kb: 30}
           - {type: agent/run-finished, run: 9, session: meeting-session, index_given: true}
           - {type: transcript/lines-received, lines: [t-51]}
         when: {type: agent/run, items: [t-51]}
@@ -368,6 +373,18 @@ slices:
         given: [{type: agent/run-started, run: 12, session: meeting-session}]
         when: {type: agent/run-finished, run: 12, error: Prompt is too long}
         then: [{type: agent/run-failed, run: 12, session: null, next_run: new session, at once}]
+      - name: a new session that is also too long keeps its items waiting and says what is too large
+        given:
+          - {type: agent/run-failed, run: 12, session: null, next_run: new session, at once}
+          - {type: transcript/lines-received, lines: 60}
+        when: {type: agent/run-finished, run: 13, session: new, error: Prompt is too long}
+        then: [{type: agent/run-failed, run: 13, fails_in_a_row: 1, next_try_in: 10 s, back_in_inbox: 60 lines,
+                too_large: {index_kb: 410, lines: 60, requests: 0},
+                log: 'Новий запит не вміщується: індекс 410 КБ, рядків 60; наступна спроба через 10 с'}]
+      - name: a blocking limit that does not say the prompt is too long waits, and the session is kept
+        given: [{type: agent/run-started, run: 16, session: meeting-session}]
+        when: {type: agent/run-finished, run: 16, terminal_reason: blocking_limit, error: usage limit reached}
+        then: [{type: agent/run-failed, run: 16, session: meeting-session, fails_in_a_row: 1, next_try_in: 10 s}]
       - name: a session past the context limit is closed after its run, to keep each run cheap
         given:
           - {type: settings/checked, agent: {max_context_k: 300}}
@@ -391,7 +408,7 @@ slices:
         then: [{type: agent/run-started, items: 60, waiting: 50}]
       - name: the tracker is open to the run read-only, through the access the settings name
         given:
-          - {type: settings/checked, project: ~/dev/od-portal, tracker: {kind: gitlab, project: od/portal,
+          - {type: settings/checked, project: ~/dev/acme-portal, tracker: {kind: gitlab, project: acme/portal,
              access: cli, cli: glab}}
           - {type: request/added, request: r-11, text: 'What does #212 say about the harvest schedule?'}
         when: {type: agent/run, items: [r-11]}
@@ -399,8 +416,8 @@ slices:
                 tools_allowed: ['Bash(glab issue view:*)', 'Bash(glab issue list:*)'],
                 tools_refused: ['glab issue create', 'glab issue update', 'glab issue note']}]
       - name: an edit in the project's code or documents is refused; the workspace is the only place the agent writes
-        given: [{type: meeting/project-linked, project: ~/dev/od-portal}]
-        when: {type: agent/run, items: [r-12], edits: [~/dev/od-portal/src/harvest.py]}
+        given: [{type: meeting/project-linked, project: ~/dev/acme-portal}]
+        when: {type: agent/run, items: [r-12], edits: [~/dev/acme-portal/src/harvest.py]}
         then_error: 'forbidden: the project is read-only for the agent'
       - name: while a session is attached the headless runner does not start
         given:
@@ -412,10 +429,38 @@ slices:
         given: [{type: agent/run-started, run: 5, items: [r-9]}]
         when: {type: agent/run, items: [r-9], seconds: 400}
         then: [{type: agent/run-failed, run: 5, reason: the run took longer than 300 s, back_in_inbox: [r-9]}]
-      - name: without Claude Code the run says what is missing
+      - name: without Claude Code the run says what is missing and the next try waits as after a failed run
         given: [{type: request/added, request: r-1}]
         when: {type: agent/run, items: [r-1], claude: missing}
-        then: [{type: agent/run-failed, reason: Claude Code (claude) not found}]
+        then: [{type: agent/run-failed, reason: Claude Code (claude) not found, fails_in_a_row: 1,
+                next_try_in: 10 s, back_in_inbox: [r-1]}]
+      - name: the context limit the host set for the meeting replaces the project default
+        given:
+          - {type: settings/checked, agent: {max_context_k: 300}}
+          - {type: agent/context-limit-set, limit_k: 200}
+          - {type: agent/run-started, run: 18, session: meeting-session}
+        when: {type: agent/run-finished, run: 18, context_tokens: 214000}
+        then: [{type: agent/run-finished, run: 18, session: null, next_run: new session}]
+      - name: a session already past a lowered limit is not resumed; the next run starts a new one
+        given:
+          - {type: agent/run-finished, run: 19, session: meeting-session, context_tokens: 240000}
+          - {type: agent/context-limit-set, limit_k: 200}
+          - {type: request/added, request: r-30}
+        when: {type: agent/run, items: [r-30]}
+        then: [{type: agent/run-started, run: 20, session: new}]
+      - name: every run records its cost as the growth of the session total
+        given: [{type: agent/run-finished, run: 21, session: s-5, session_cost_usd: 3.10}]
+        when: {type: agent/run-finished, run: 22, session: s-5, total_cost_usd: 3.31, context_tokens: 177900}
+        then: [{type: agent/run-finished, run: 22, cost_usd: 0.21, session_cost_usd: 3.31,
+                written_to: .arch-meeting/runs.jsonl}]
+      - name: the first run of a new session counts its whole total
+        given: [{type: agent/run-finished, run: 22, session: s-5, session_cost_usd: 3.31}]
+        when: {type: agent/run-finished, run: 23, session: s-6, total_cost_usd: 0.42}
+        then: [{type: agent/run-finished, run: 23, cost_usd: 0.42, session_cost_usd: 0.42}]
+      - name: a failed run that reports a cost is counted too
+        given: [{type: agent/run-finished, run: 23, session: s-6, session_cost_usd: 0.42}]
+        when: {type: agent/run-finished, run: 24, session: s-6, error: exit code 1, total_cost_usd: 0.47}
+        then: [{type: agent/run-failed, run: 24, cost_usd: 0.05, session_cost_usd: 0.47}]
       - name: the agent works without listening, on requests from the board alone
         given:
           - {type: agent/process-started, pid: 41190}
@@ -494,12 +539,12 @@ slices:
         then: [{type: advice/given, advice: a-13, kind: risk, variant: proposal-a}]
       - name: a gap between what is said and the documents, code or tickets is raised with its evidence
         given:
-          - {type: index/built, project: ~/dev/od-portal}
+          - {type: index/built, project: ~/dev/acme-portal}
           - {type: transcript/lines-received, lines: [{id: t-60, speaker: Them, text: 'Harvesting already runs every hour.'}]}
         when: {type: advice/give, kind: gap, based_on: [t-60],
                text: 'The harvest job is scheduled once a day, not every hour.',
-               evidence: ['~/dev/od-portal/deploy/cron.yaml:L14', 'ТЗ 4.7']}
-        then: [{type: advice/given, advice: a-20, kind: gap, evidence: ['~/dev/od-portal/deploy/cron.yaml:L14', 'ТЗ 4.7']}]
+               evidence: ['~/dev/acme-portal/deploy/cron.yaml:L14', 'ТЗ 4.7']}
+        then: [{type: advice/given, advice: a-20, kind: gap, evidence: ['~/dev/acme-portal/deploy/cron.yaml:L14', 'ТЗ 4.7']}]
       - name: when the talk does not fit the meeting type the agent suggests another type once
         given:
           - {type: meeting/type-chosen, meeting_type: daily}
@@ -799,7 +844,7 @@ slices:
           - {type: meeting/type-chosen, meeting_type: daily}
           - {type: section/item-added, section: action-items, item: i-4, owner: Олена, due: '2026-12-11'}
           - {type: section/item-marked, item: i-4, status: done}
-        when: {type: meeting/export-summary, cli: 'arch-meeting export ~/meetings/od-daily'}
+        when: {type: meeting/export-summary, cli: 'arch-meeting export ~/meetings/acme-daily'}
         then: [{type: meeting/summary-exported, sections: [people, blockers, tickets, decisions, action-items],
                 action_items: [{item: i-4, owner: Олена, due: '2026-12-11', status: done}]}]
       - name: every section of the type is exported; dropped items and private advice are left out
@@ -896,7 +941,7 @@ slices:
             - {type: incident, label: Розбір інциденту, sections: [timeline, impact, causes, decisions, actions],
                pace: {quiet: 8, batch: 6}}
       - name: the project's default type is offered first
-        given: [{type: settings/checked, project: ~/dev/od-portal, default_type: daily}]
+        given: [{type: settings/checked, project: ~/dev/acme-portal, default_type: daily}]
         then: {first: daily}
 
   - id: choose-meeting-type
@@ -909,7 +954,7 @@ slices:
     gwt:
       - name: the type is chosen when the workspace is created
         given: []
-        when: {type: meeting/choose-type, cli: 'arch-meeting init ~/meetings/od-daily --type daily', meeting_type: daily}
+        when: {type: meeting/choose-type, cli: 'arch-meeting init ~/meetings/acme-daily --type daily', meeting_type: daily}
         then: [{type: meeting/type-chosen, meeting_type: daily, written_to: board.yaml,
                 sections_created: [people, blockers, tickets, decisions, action-items]}]
       - name: the host changes the type on the page; items already written stay in their section files
@@ -957,9 +1002,9 @@ slices:
         given: [{type: meeting/type-chosen, meeting_type: feature}]
         when: {type: section/add-item, section: code-constraints,
                text: 'Експорт будується синхронно в запиті; 50 000 рядків не вкладуться в 30 с тайм-аут.',
-               evidence: ['~/dev/od-portal/src/export/views.py:L88']}
+               evidence: ['~/dev/acme-portal/src/export/views.py:L88']}
         then: [{type: section/item-added, section: code-constraints, item: i-6,
-                evidence: ['~/dev/od-portal/src/export/views.py:L88']}]
+                evidence: ['~/dev/acme-portal/src/export/views.py:L88']}]
       - name: a proposed ticket is written on the board, never created in the tracker
         given: [{type: meeting/type-chosen, meeting_type: feature}]
         when: {type: section/add-item, section: proposed-tickets, title: Асинхронний експорт CSV,
@@ -1033,7 +1078,7 @@ slices:
         then: {tickets: [{item: i-5, flag: 'сказано «закрито», у трекері — in review'}]}
       - name: an item's evidence opens as a link; paths outside the project are shown as text
         given: [{type: section/item-added, section: code-constraints, item: i-6,
-                 evidence: ['~/dev/od-portal/src/export/views.py:L88']}]
+                 evidence: ['~/dev/acme-portal/src/export/views.py:L88']}]
         then: {code-constraints: [{item: i-6, evidence: [{text: 'src/export/views.py:L88', link: true}]}]}
 
   # ── Project settings and index ─────────────────────────────────────────────────────────────────────────────────
@@ -1046,15 +1091,15 @@ slices:
     gwt:
       - name: the setup finds the tracker from the git remote and the installed tool
         given: []
-        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/od-portal',
-               found: {remote: 'git@gitlab.example.org:od/portal.git', tools: [glab], doc_folders: [docs, plan]}}
-        then: [{type: settings/drafted, file: ~/dev/od-portal/.arch-meeting-settings.yaml,
-                tracker: {kind: gitlab, project: od/portal, access: cli, cli: glab}, docs: [docs, plan], code: [.],
+        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/acme-portal',
+               found: {remote: 'git@gitlab.example.org:acme/portal.git', tools: [glab], doc_folders: [docs, plan]}}
+        then: [{type: settings/drafted, file: ~/dev/acme-portal/.arch-meeting-settings.yaml,
+                tracker: {kind: gitlab, project: acme/portal, access: cli, cli: glab}, docs: [docs, plan], code: [.],
                 default_type: generic, to_confirm: [default_type]}]
       - name: ticket ids in commit messages and a connected MCP server point to YouTrack
         given: []
-        when: {type: settings/draft, found: {commit_ids: [ODP-41, ODP-57], mcp_servers: [youtrack], tools: []}}
-        then: [{type: settings/drafted, tracker: {kind: youtrack, project: ODP, access: mcp, mcp_server: youtrack}}]
+        when: {type: settings/draft, found: {commit_ids: [ACP-41, ACP-57], mcp_servers: [youtrack], tools: []}}
+        then: [{type: settings/drafted, tracker: {kind: youtrack, project: ACP, access: mcp, mcp_server: youtrack}}]
       - name: with both an MCP server and a command-line tool the one that needs no extra login is chosen
         given: []
         when: {type: settings/draft, found: {remote: 'git@github.com:example/portal.git', tools: [gh],
@@ -1062,19 +1107,19 @@ slices:
         then: [{type: settings/drafted, tracker: {kind: github, access: cli, cli: gh}, alternative: {access: mcp}}]
       - name: with --agent a headless run reads README and CLAUDE.md and fills what the scan could not, with reasons
         given: []
-        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/od-portal --agent',
+        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/acme-portal --agent',
                found: {remote: null, tools: []}}
         then: [{type: settings/drafted, helper: agent,
-                tracker: {kind: jira, project: ODP, access: cli, cli: jira}, reasons: ['README.md:L12 links to Jira'],
+                tracker: {kind: jira, project: ACP, access: cli, cli: jira}, reasons: ['README.md:L12 links to Jira'],
                 to_confirm: [tracker]}]
       - name: what neither the scan nor the agent knows is left as a question in the file
         given: []
         when: {type: settings/draft, found: {remote: null, tools: [], commit_ids: []}}
         then: [{type: settings/drafted, tracker: null, questions_in_file: ['# ? Де зберігаються тікети проєкту?']}]
       - name: an existing settings file is not overwritten; the draft goes next to it
-        given: [{type: settings/drafted, file: ~/dev/od-portal/.arch-meeting-settings.yaml}]
-        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/od-portal'}
-        then: [{type: settings/drafted, file: ~/dev/od-portal/.arch-meeting-settings.yaml.new}]
+        given: [{type: settings/drafted, file: ~/dev/acme-portal/.arch-meeting-settings.yaml}]
+        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/acme-portal'}
+        then: [{type: settings/drafted, file: ~/dev/acme-portal/.arch-meeting-settings.yaml.new}]
 
   - id: check-project-settings
     chapter: project
@@ -1085,9 +1130,9 @@ slices:
     events: [settings/checked, settings/check-failed]
     gwt:
       - name: the check reads one open ticket through the configured access
-        given: [{type: settings/drafted, tracker: {kind: gitlab, project: od/portal, access: cli, cli: glab}}]
-        when: {type: settings/check, cli: 'arch-meeting setup ~/dev/od-portal --check'}
-        then: [{type: settings/checked, project: ~/dev/od-portal, tracker: {kind: gitlab, access: cli},
+        given: [{type: settings/drafted, tracker: {kind: gitlab, project: acme/portal, access: cli, cli: glab}}]
+        when: {type: settings/check, cli: 'arch-meeting setup ~/dev/acme-portal --check'}
+        then: [{type: settings/checked, project: ~/dev/acme-portal, tracker: {kind: gitlab, access: cli},
                 open_tickets: 37, docs: 2, code: 1}]
       - name: a tracker that does not answer fails the check with the tool's message
         given: [{type: settings/drafted, tracker: {kind: gitlab, access: cli, cli: glab}}]
@@ -1113,15 +1158,15 @@ slices:
         then: [{type: settings/check-failed, reason: 'index.exclude: **/* excludes every document'}]
       - name: code in another folder is found through the local override of this computer
         given: []
-        when: {type: settings/check, code: [{name: backend, path: ../od-backend, repo: 'git@gitlab.example.org:od/backend.git'}],
-               local_override: {backend: ~/work/od/backend}}
-        then: [{type: settings/checked, code: [{name: backend, path: ~/work/od/backend,
+        when: {type: settings/check, code: [{name: backend, path: ../acme-backend, repo: 'git@gitlab.example.org:acme/backend.git'}],
+               local_override: {backend: ~/work/acme/backend}}
+        then: [{type: settings/checked, code: [{name: backend, path: ~/work/acme/backend,
                 from: .arch-meeting-settings.local.yaml}]}]
       - name: code that is not on this computer is cloned for the meetings, read-only
         given: []
-        when: {type: settings/check, cli: 'arch-meeting setup ~/dev/od-portal --check --clone',
-               code: [{name: backend, path: ../od-backend, repo: 'git@gitlab.example.org:od/backend.git'}], exists: false}
-        then: [{type: settings/checked, code: [{name: backend, path: ~/dev/od-portal/.arch-meeting/repos/backend,
+        when: {type: settings/check, cli: 'arch-meeting setup ~/dev/acme-portal --check --clone',
+               code: [{name: backend, path: ../acme-backend, repo: 'git@gitlab.example.org:acme/backend.git'}], exists: false}
+        then: [{type: settings/checked, code: [{name: backend, path: ~/dev/acme-portal/.arch-meeting/repos/backend,
                 cloned: true, depth: 1}]}]
       - name: missing code without a repo address is named, the rest of the check goes on
         given: []
@@ -1137,19 +1182,19 @@ slices:
     events: [meeting/project-linked]
     gwt:
       - name: the workspace names its project; the project's folders become the agent's read-only sources
-        given: [{type: settings/checked, project: ~/dev/od-portal, docs: [docs, plan], code: [.]}]
-        when: {type: meeting/link-project, project: ~/dev/od-portal}
-        then: [{type: meeting/project-linked, project: ~/dev/od-portal, written_to: board.yaml,
-                sources: [~/dev/od-portal/docs, ~/dev/od-portal/plan, ~/dev/od-portal]}]
+        given: [{type: settings/checked, project: ~/dev/acme-portal, docs: [docs, plan], code: [.]}]
+        when: {type: meeting/link-project, project: ~/dev/acme-portal}
+        then: [{type: meeting/project-linked, project: ~/dev/acme-portal, written_to: board.yaml,
+                sources: [~/dev/acme-portal/docs, ~/dev/acme-portal/plan, ~/dev/acme-portal]}]
       - name: labelled document groups and plain folder names are both sources
         given: [{type: settings/checked, docs: [{path: customer-requirements, label: Вимоги Замовника, priority: 1},
                                                 meetings]}]
-        when: {type: meeting/link-project, project: ~/dev/od}
-        then: [{type: meeting/project-linked, sources: [~/dev/od/customer-requirements, ~/dev/od/meetings, ~/dev/od]}]
+        when: {type: meeting/link-project, project: ~/dev/acme}
+        then: [{type: meeting/project-linked, sources: [~/dev/acme/customer-requirements, ~/dev/acme/meetings, ~/dev/acme]}]
       - name: without --project the nearest parent folder with a settings file is the project
         given: []
-        when: {type: meeting/link-project, workspace: ~/dev/od-portal/meetings/2026-12-04-daily}
-        then: [{type: meeting/project-linked, project: ~/dev/od-portal, found_by: parent folder}]
+        when: {type: meeting/link-project, workspace: ~/dev/acme-portal/meetings/2026-12-04-daily}
+        then: [{type: meeting/project-linked, project: ~/dev/acme-portal, found_by: parent folder}]
       - name: without any project the board works as before, with --source folders only
         given: []
         when: {type: meeting/link-project, workspace: ~/meetings/arch, project: null}
@@ -1168,17 +1213,17 @@ slices:
     events: [index/built, index/build-failed]
     gwt:
       - name: the first build summarises every document in one line and lists modules and open tickets
-        given: [{type: settings/checked, project: ~/dev/od-portal, docs: [docs, plan]}]
-        when: {type: index/build, cli: 'arch-meeting index ~/dev/od-portal', documents: 84, code_modules: 12,
+        given: [{type: settings/checked, project: ~/dev/acme-portal, docs: [docs, plan]}]
+        when: {type: index/build, cli: 'arch-meeting index ~/dev/acme-portal', documents: 84, code_modules: 12,
                open_tickets: 37}
-        then: [{type: index/built, project: ~/dev/od-portal, file: .arch-meeting/index.md, documents: 84,
+        then: [{type: index/built, project: ~/dev/acme-portal, file: .arch-meeting/index.md, documents: 84,
                 summarised: 84, modules: 12, tickets: 37, size_kb: 22, model: haiku}]
       - name: a second build summarises only the documents that changed
-        given: [{type: index/built, project: ~/dev/od-portal, documents: 84}]
+        given: [{type: index/built, project: ~/dev/acme-portal, documents: 84}]
         when: {type: index/build, changed: [docs/tz.org, plan/estimate.org], added: [docs/new-api.md]}
         then: [{type: index/built, documents: 85, summarised: 3, reused: 82}]
       - name: a full build summarises the documents an earlier build left without a summary
-        given: [{type: index/built, project: ~/dev/od-portal, documents: 84, summarised: 0, summaries: false}]
+        given: [{type: index/built, project: ~/dev/acme-portal, documents: 84, summarised: 0, summaries: false}]
         when: {type: index/build, changed: []}
         then: [{type: index/built, documents: 84, summarised: 84, reused: 0}]
       - name: an index over the size limit keeps headings only for the oldest documents and says so
@@ -1191,7 +1236,7 @@ slices:
         then: [{type: index/built, tickets: null, warning: 'трекер недоступний: тікети не увійшли'}]
       - name: the index is git-ignored; it may hold ticket text
         given: []
-        when: {type: index/build, cli: 'arch-meeting index ~/dev/od-portal'}
+        when: {type: index/build, cli: 'arch-meeting index ~/dev/acme-portal'}
         then: [{type: index/built, file: .arch-meeting/index.md, gitignore: .arch-meeting/.gitignore}]
       - name: a clone made for the meetings is brought up to date before indexing; a checkout of the developer is not
         given: [{type: settings/checked, code: [{name: backend, path: .arch-meeting/repos/backend, cloned: true},
@@ -1232,11 +1277,11 @@ slices:
     gt:
       - name: the agent panel shows the project, the tracker and the age of the index
         given:
-          - {type: meeting/project-linked, project: ~/dev/od-portal}
+          - {type: meeting/project-linked, project: ~/dev/acme-portal}
           - {type: settings/checked, tracker: {kind: gitlab, access: cli}}
           - {type: index/built, at: '2026-12-04 09:10', documents: 85, tickets: 37}
         params: {now: '2026-12-04 12:00'}
-        then: {project: od-portal, tracker: 'GitLab (glab)', index: '85 документів, 37 тікетів, 2 год 50 хв тому',
+        then: {project: acme-portal, tracker: 'GitLab (glab)', index: '85 документів, 37 тікетів, 2 год 50 хв тому',
                buttons: [Оновити індекс]}
       - name: an index older than a day is flagged
         given: [{type: index/built, at: '2026-12-01 09:10'}]
@@ -1354,34 +1399,6 @@ slices:
         then: {agent: headless}
 
   # ── Agent: recovery and catch-up (review 2026-12-07, meeting feedback) ──────────────────────────────────────────
-  - id: renew-agent-session
-    chapter: agent
-    type: automation
-    read_model: agent-inbox
-    command: agent/renew-session
-    events: [agent/session-renewed]
-    gwt:
-      - name: a session that is too long is replaced by a new one that starts from a short state of the meeting
-        given:
-          - {type: agent/run-started, run: 84, session: s-old}
-          - {type: agent/run-failed, run: 84, reason: Prompt is too long}
-        when: {type: agent/renew-session, reason: Prompt is too long}
-        then: [{type: agent/session-renewed, old: s-old, new: next run,
-                carried: [instructions, index path, sections with item counts and last items, last 40 transcript lines],
-                panel: 'нова сесія агента: попередня переповнилась (12:39)'}]
-      - name: failing runs back off instead of retrying every few seconds
-        given:
-          - {type: agent/run-failed, run: 85, reason: No messages returned}
-          - {type: agent/run-failed, run: 86, reason: No messages returned}
-        when: {type: agent/renew-session, failures_in_a_row: 2}
-        then: [{type: agent/session-renewed, next_try_in: 30 s, backoff: [15 s, 30 s, 60 s, 120 s]}]
-      - name: after three renewals in a row without a good run the agent pauses and says why
-        given:
-          - {type: agent/session-renewed, renewals_in_a_row: 3}
-          - {type: agent/run-failed, reason: Prompt is too long}
-        when: {type: agent/renew-session}
-        then_error: 'paused: the agent fails even in a new session — see .arch-meeting/last-run.json'
-
   - id: catch-up-transcript
     chapter: agent
     type: automation
@@ -1418,19 +1435,19 @@ slices:
     events: [meeting/started, meeting/type-chosen, meeting/project-linked]
     gwt:
       - name: a meeting gets its own folder in the project, named by date and time
-        given: [{type: settings/checked, project: ~/dev/od}]
-        when: {type: meeting/start, cli: 'arch-meeting start ~/dev/od --type generic', at: '2026-12-07 12:30'}
-        then: [{type: meeting/started, workspace: ~/dev/od/meetings/2026-12-07_12.30.arch-meeting},
+        given: [{type: settings/checked, project: ~/dev/acme}]
+        when: {type: meeting/start, cli: 'arch-meeting start ~/dev/acme --type generic', at: '2026-12-07 12:30'}
+        then: [{type: meeting/started, workspace: ~/dev/acme/meetings/2026-12-07_12.30.arch-meeting},
                {type: meeting/type-chosen, meeting_type: generic},
-               {type: meeting/project-linked, project: ~/dev/od}]
+               {type: meeting/project-linked, project: ~/dev/acme}]
       - name: the folder pattern can be set in the project settings
         given: [{type: settings/checked, workspace: 'meetings/{date}_{time}.arch-meeting'}]
         when: {type: meeting/start, at: '2026-12-08 10:00'}
-        then: [{type: meeting/started, workspace: ~/dev/od/meetings/2026-12-08_10.00.arch-meeting}]
+        then: [{type: meeting/started, workspace: ~/dev/acme/meetings/2026-12-08_10.00.arch-meeting}]
       - name: serving the project folder itself is refused with the command that starts a meeting
-        given: [{type: settings/checked, project: ~/dev/od}]
-        when: {type: meeting/start, cli: 'arch-meeting serve ~/dev/od', workspace_is_project: true}
-        then_error: 'conflict: ~/dev/od is the project, not a meeting folder (arch-meeting start ~/dev/od)'
+        given: [{type: settings/checked, project: ~/dev/acme}]
+        when: {type: meeting/start, cli: 'arch-meeting serve ~/dev/acme', workspace_is_project: true}
+        then_error: 'conflict: ~/dev/acme is the project, not a meeting folder (arch-meeting start ~/dev/acme)'
 
   - id: set-participants
     chapter: meeting-types
@@ -1633,3 +1650,72 @@ slices:
         given: [{type: agent/process-started, pid: 41190}]
         params: {pid_alive: false, log_tail: 'Traceback … KeyError: session'}
         then: {agent: 'агент зупинився: KeyError: session', buttons: [Запустити агента]}
+      - name: after failed runs the panel says how many failed in a row and when the next try starts
+        given:
+          - {type: agent/process-started, pid: 41190, at: '14:00'}
+          - {type: agent/run-failed, run: 24, fails_in_a_row: 3, next_try_at: '14:31:40'}
+        then: {agent: 'невдалих запусків підряд: 3 · наступна спроба о 14:31:40',
+               buttons: [Обробити розмову зараз, Пауза, Зупинити агента]}
+
+  # ── Agent context and cost (review 2026-12-14, D1–D4) ────────────────────────────────────────────────────────
+  - id: set-context-limit
+    chapter: agent
+    type: state-change
+    screen: board
+    command: agent/set-context-limit
+    route: 'panel: the context-limit slider'
+    events: [agent/context-limit-set]
+    gwt:
+      - name: the host lowers the context limit for the running meeting
+        given: [{type: settings/checked, agent: {max_context_k: 300}}]
+        when: {type: agent/set-context-limit, limit_k: 200}
+        then: [{type: agent/context-limit-set, limit_k: 200, written_to: .arch-meeting/agent.yaml,
+                settings_file: unchanged}]
+      - name: a new meeting starts from the project default, not from the last meeting's slider
+        given:
+          - {type: settings/checked, agent: {max_context_k: 300}}
+          - {type: agent/context-limit-set, limit_k: 200, workspace: meetings/2026-12-14}
+        when: {type: agent/set-context-limit, workspace: meetings/2026-12-15, read: true}
+        then: []
+      - name: values outside the range are brought to the nearest limit
+        given: []
+        when: {type: agent/set-context-limit, limit_k: 20}
+        then: [{type: agent/context-limit-set, limit_k: 100}]
+      - name: the limit is set only from this computer
+        given: []
+        when: {type: agent/set-context-limit, limit_k: 200, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: show-agent-usage
+    chapter: agent
+    type: state-view
+    screen: board
+    read_model: agent-usage
+    events: [agent/run-finished, agent/run-failed, agent/context-limit-set, settings/checked]
+    gt:
+      - name: the panel shows the session's context against the limit
+        given:
+          - {type: settings/checked, agent: {max_context_k: 300}}
+          - {type: agent/run-finished, run: 22, session: s-5, context_tokens: 184000}
+        then: {session: 'сесія: 184 тис. токенів з 300', slider: {value: 300, from: 100, to: 800, step: 50}}
+      - name: after the session is closed the panel shows an empty new session
+        given:
+          - {type: agent/run-finished, run: 14, session: null, next_run: new session}
+        then: {session: 'сесія: нова'}
+      - name: the meeting's cost is the sum of the recorded runs
+        given:
+          - {type: agent/run-finished, run: 1, cost_usd: 1.20}
+          - {type: agent/run-finished, run: 2, cost_usd: 0.80}
+          - {type: agent/run-failed, run: 3, cost_usd: 0.05}
+        then: {meeting: 'зустріч: $2.05'}
+      - name: a meeting with runs from before costs were recorded shows a lower bound and how many runs it covers
+        given:
+          - {type: agent/run-finished, run: 13, cost_usd: null}
+          - {type: agent/run-finished, run: 14, cost_usd: 0.60}
+          - {type: agent/run-finished, run: 15, cost_usd: 0.40}
+        params: {runs: 15, recorded: 2}
+        then: {meeting: 'зустріч: від $1.00 (2 з 15 запусків)'}
+      - name: the context and the cost are on the private panel only, never on the board tabs or the export
+        given: [{type: agent/run-finished, run: 22, context_tokens: 184000, cost_usd: 0.21}]
+        params: {page: export}
+        then: {cost: absent, context: absent}

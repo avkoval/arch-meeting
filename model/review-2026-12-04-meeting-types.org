@@ -80,15 +80,15 @@ auth login=, =gh auth login=, the MCP server's sign-in); =setup --check= refuses
 
 Sketch:
 #+begin_src yaml
-project: od-portal
+project: acme-portal
 default_type: generic
 docs: [docs, plan]
 code:
   - {name: portal, path: .}
-  - {name: backend, path: ../od-backend, repo: "git@gitlab.example.org:od/backend.git"}
+  - {name: backend, path: ../acme-backend, repo: "git@gitlab.example.org:acme/backend.git"}
 tracker:
   kind: gitlab            # youtrack | gitlab | github | jira
-  project: od/portal
+  project: acme/portal
   access: cli             # cli | mcp — whichever is configured or needs no extra login
   cli: glab
   # mcp_server: youtrack
@@ -98,7 +98,7 @@ index:
 #+end_src
 
 ** ACCEPTED D5 Setup = scan first, agent second, questions last
-=arch-meeting setup PROJECT= scans: git remote (host → tracker kind), ticket ids in commit messages (=ODP-41= →
+=arch-meeting setup PROJECT= scans: git remote (host → tracker kind), ticket ids in commit messages (=ACP-41= →
 YouTrack/Jira), installed CLIs and whether they are logged in, configured MCP servers (=claude mcp list=), folders with
 =.org=, =.md=, =.docx=. =--agent= adds one headless run that reads README / CLAUDE.md / AGENTS.md and fills what the
 scan could not, writing its reason next to each value. What neither knows stays as a =# ?= question in the file. An
@@ -124,7 +124,7 @@ permission deny rules). The agent's only writes stay in the workspace.
 *** Amendment 2026-12-07 (code in another folder)
 Each =code= entry has a =name=, a =path= (relative to the repository, absolute, or =~=) and optionally a =repo= address.
 Paths differ between computers, so =.arch-meeting-settings.local.yaml= (git-ignored, next to the settings) maps a name
-to this computer's path: =backend: ~/work/od/backend=. A code folder missing on this computer is cloned by
+to this computer's path: =backend: ~/work/acme/backend=. A code folder missing on this computer is cloned by
 =arch-meeting setup PROJECT --check --clone= into =PROJECT/.arch-meeting/repos/<name>= (shallow, depth 1) — the "clone
 locally just for the meeting" case. =arch-meeting index= runs =git pull --ff-only= on those clones before indexing and
 never touches a checkout the developer works in (it may hold a branch or uncommitted work that the meeting should see

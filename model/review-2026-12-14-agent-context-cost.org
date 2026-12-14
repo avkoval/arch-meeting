@@ -1,0 +1,107 @@
+#+TITLE: Event model review — arch-meeting: agent context limit, retries and run cost
+#+DATE: 2026-12-14
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]]. This is batch 1 of [[file:review-2026-12-14-copilot-ideas-c4.org][the 2026-12-14
+decisions review]]: the follow-ups to D1–D3 (already in 0.4.1) and D4. Nothing here is implemented yet; after approval
+the slices are built with tests from the scenarios below.
+
+Approved 2026-12-14
+
+* What changes, in one paragraph
+
+The runner stops looping on a prompt that cannot fit: a full session gets one immediate retry in a new session, and
+when even that is too long the items wait with the usual backoff and the log says what is too large. Every failure,
+including a missing =claude=, waits 10 s, 20 s … 5 min, and the agent panel shows when the next try starts. The panel
+gets a context-limit slider for the running meeting, shows the session's size against it, and shows what the meeting
+has cost so far, summed from a per-run cost record.
+
+* Decisions built into the model — approve or change
+
+** ACCEPTED D1 A new session that is also too long waits with backoff and the log names what is too large
+*Recommendation: accept.* Today the "Prompt is too long" branch resets the delay, so a batch that does not fit even a
+new session retries at once, again and again ([[file:../arch_meeting.py::798][arch_meeting.py:L798]]). Model: the
+first "too long" on a resumed session drops it and retries at once (as now); "too long" on a new session counts as a
+failure (D2 backoff), keeps the items in the inbox and writes «Новий запит не вміщується: індекс 410 КБ, рядків 60».
+Scenario: =run-agent-batch= "a new session that is also too long keeps its items waiting and says what is too large".
+
+** ACCEPTED D2 A blocking limit without "Prompt is too long" keeps the session and waits
+*Recommendation: accept.* =context_full= today treats any =terminal_reason: blocking_limit= as a full context
+([[file:../arch_meeting.py::842][arch_meeting.py:L842]]). Only the "Prompt is too long" result drops the session; any
+other blocking limit (a usage limit, for example) is a failure with backoff, and the session is kept.
+Scenario: =run-agent-batch= "a blocking limit that does not say the prompt is too long waits, and the session is kept".
+
+** ACCEPTED D3 A run that cannot start (no =claude=, any exception before the CLI) waits like a failed run
+*Recommendation: accept.* Today such an error is set in the loop without =fails= / =retry_at=
+([[file:../arch_meeting.py::558][arch_meeting.py:L558]]), so the loop tries again every second. It gets the same
+10 s … 5 min backoff, and the items stay in the inbox.
+Scenario: =run-agent-batch= "without Claude Code the run says what is missing and the next try waits as after a failed
+run".
+
+** ACCEPTED D4 The panel shows failures in a row and when the next try starts
+*Recommendation: accept.* «невдалих запусків підряд: 3 · наступна спроба о 14:31:40», with «Обробити розмову зараз»
+to skip the wait (the button exists). =agent.status.json= gets =fails= and =next_try_at=.
+Scenario: =show-agent-process= "after failed runs the panel says how many failed in a row and when the next try
+starts".
+
+** ACCEPTED D5 The context-limit slider: 100–800k in steps of 50k, for the running meeting only
+*Recommendation: accept.* The slider writes =context_limit_k= to =.arch-meeting/agent.yaml=; the project's
+=agent.max_context_k= (300k) stays the default for every new meeting. A session already larger than a lowered limit is
+not resumed: the next run starts a new session. 800k keeps a margin below the 1M window.
+Slices: =set-context-limit= (new), =run-agent-batch= "the context limit the host set for the meeting replaces the
+project default", "a session already past a lowered limit is not resumed".
+
+** ACCEPTED D6 A run's cost is the growth of the session total; each run is recorded in =runs.jsonl=
+*Recommendation: accept.* Checked on the =last-run.json= of four earlier meetings: Claude Code's =total_cost_usd= is
+the running total of the resumed session, not the cost of one run — a one-turn run reading 177k cached tokens reported
+$3.31, and the failed run that started this review reported $80 with zero tokens. So a run's cost is =total_cost_usd=
+minus the previous total of the same session (the whole total for the first run of a session). Each run, failed ones
+included, appends one line to =.arch-meeting/runs.jsonl=: run, session, context tokens, session total, run cost,
+error. The meeting cost is the sum of that file.
+Scenarios: =run-agent-batch= "every run records its cost as the growth of the session total", "the first run of a new
+session counts its whole total", "a failed run that reports a cost is counted too".
+
+** ACCEPTED D7 Context and cost on the private panel only
+*Recommendation: accept.* «сесія: 184 тис. токенів з 300 · зустріч: $2.05» under the agent's buttons. Meetings with
+runs from before =runs.jsonl= show a lower bound: «зустріч: від $1.00 (2 з 15 запусків)». Never on the board tabs, the
+stage (D5 of the decisions review) or the export.
+Slice: =show-agent-usage= (new).
+
+** ACCEPTED D8 Retire the older =renew-agent-session= slice
+*Recommendation: accept.* It was modelled before D1–D3 and never built (0/3 tests). Its rules now contradict what
+runs: backoff 15 s … 120 s instead of 10 s … 5 min, and a carried "short state of the meeting" instead of the pointer
+to =transcript.md= that D3 implemented. =run-agent-batch= covers renewal now. Its one extra rule — pause the agent
+after three renewals in a row without a good run — is dropped: with D1 the items wait with backoff and the panel shows
+it (D4), so the host decides. The slice is removed from the model after approval.
+
+* Open questions
+
+1. [@1]  D5: is 100–800k in steps of 50k the right slider range, or should it stop lower (e.g. 500k) to keep runs cheap? DECIDED: fine for 800 since we will mostly use defult 300
+2. [@2]  D8: drop the "pause after three renewals" rule as proposed, or keep it as an automatic pause on top of D1? DECIDED: ok!
+
+* Changes after the review (2026-12-14)
+
+- D8: =renew-agent-session= is removed from the model; =run-agent-batch= covers renewal.
+- Question 1: the slider stays at 100–800k; the project default (300k) is what meetings mostly use.
+
+* Completeness check
+
+- Panel fields «невдалих підряд», «наступна спроба» need =fails= and =retry_at= in =agent.status.json=: today
+  =status()= has only =context= ([[file:../arch_meeting.py::836][arch_meeting.py:L836]]). Gap, added by D4.
+- «з 300» needs the limit in force: =context_limit_k= in =agent.yaml= (new), else =agent.max_context_k= from the
+  settings, else 300 (=max_context()=, [[file:../arch_meeting.py::714][arch_meeting.py:L714]]).
+- «індекс 410 КБ» in the D1 log line needs the index size: the size of the index file the prompt included, known when
+  the prompt is built. Lines and requests come from the batch.
+- Run cost needs the previous total of the same session: the last line of =runs.jsonl= with that session id. A run
+  whose =total_cost_usd= is smaller than that total (a session id that changed unseen) counts its whole total.
+- «2 з 15 запусків» needs the number of runs: =runs= in =agent.yaml= (exists) against the lines in =runs.jsonl=.
+- =runs.jsonl= holds no prompt text and no transcript, only numbers, ids and the error line.
+
+* Review checklist
+
+- [X] =run-agent-batch= — D1, D2, D3, D5, D6 scenarios (9 new or changed)
+- [X] =show-agent-process= — D4 scenario
+- [X] =set-context-limit= — new
+- [X] =show-agent-usage= — new
+Removed from the model after the review (D8): renew-agent-session.

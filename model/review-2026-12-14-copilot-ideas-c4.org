@@ -26,6 +26,8 @@ Each decision is a heading with a state: =TODO= (not reviewed), =COMMENTED= (fee
 =ACCEPTED=, =REJECTED=. The agent's recommendation is the text under the heading; feedback goes below it. For the "do
 not" decisions (D13–D17, D22–D24) =ACCEPTED= means "agreed, we do not do it".
 
+Approved 2026-12-14
+
 * Part A — agent cost and robustness (D1–D3 implemented, D4 proposed)
 
 ** ACCEPTED D1 A session whose context is full is dropped; the next run starts a new session at once
@@ -237,6 +239,7 @@ the discussion follows an interaction among elements already in the model. [[htt
 * Part E — new from the call
 
 ** REJECTED D25 Post what the meeting decided into the Google Meet chat
+#+superseded-by: D29
 
 Web review comment: makes no sense, I can already copy it.
 *Recommendation: start with host-reviewed clipboard text.* Proposed on the call (call 07:19, 13:14). Offer
@@ -277,6 +280,10 @@ advice.
 *Why:* when access to one provider is blocked (billing, quota, an outage) the meeting continues with the other; a
 review by a different model catches what the first one misses (D17 web review comment). D9 replays compare the two
 on the same meeting before either becomes a default.
+
+** ACCEPTED D29 No meeting-chat feature: the host copies text from the board when needed
+*Recommendation: accept.* Replaces D25 (web review comment: "makes no sense, I can already copy it"). No button, no
+clipboard summary and no posting route; decisions and section items stay selectable text on the board.
 
 * Action items from the call
 

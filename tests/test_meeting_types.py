@@ -100,8 +100,8 @@ def test_ticket_mismatch(ws):
 @scenario("add-section-item", "on a feature meeting a constraint found in the code is recorded with its place")
 def test_code_constraint(ws):
     out = mt.append_item(ws, "feature", "code-constraints", {
-        "text": "Експорт будується синхронно в запиті", "evidence": ["~/dev/od-portal/src/export/views.py:L88"]})
-    assert out["evidence"] == ["~/dev/od-portal/src/export/views.py:L88"]
+        "text": "Експорт будується синхронно в запиті", "evidence": ["~/dev/acme-portal/src/export/views.py:L88"]})
+    assert out["evidence"] == ["~/dev/acme-portal/src/export/views.py:L88"]
     with pytest.raises(DomainError) as e:
         mt.append_item(ws, "feature", "code-constraints", {"text": "без підстави"})
     assert e.value.category == "invalid"

@@ -86,7 +86,7 @@ def test_run_type_and_index(project):
     agent = make_agent(ws, project=project, settings=settings, sources=pj.sources(project, settings))
     assert "## Daily meeting" in agent.instructions() and "# arch-meeting agent" in agent.instructions()
     prompt = agent._prompt([], [{"t": "00:01", "who": "Them", "text": "x"}])
-    assert "Meeting type: daily" in prompt and "# Project index: od-portal" in prompt
+    assert "Meeting type: daily" in prompt and "# Project index: acme-portal" in prompt
     cmd = agent._command()
     assert cmd[cmd.index("--append-system-prompt") + 1] == agent.instructions()
     assert [cmd[i + 1] for i, a in enumerate(cmd) if a == "--add-dir"] == [str(s) for s in agent.sources]
@@ -105,7 +105,7 @@ def test_run_tracker_read_only(project):
     assert "--strict-mcp-config" in cmd                      # CLI access: no MCP servers for the run
     assert pj.agent_tools(settings["tracker"])["refused"][:3] == ["glab issue create", "glab issue update",
                                                                    "glab issue note"]
-    mcp_tracker = {"kind": "youtrack", "access": "mcp", "mcp_server": "claude.ai YouTrack", "project": "ODP"}
+    mcp_tracker = {"kind": "youtrack", "access": "mcp", "mcp_server": "claude.ai YouTrack", "project": "ACP"}
     assert pj.agent_tools(mcp_tracker)["allowed"][0] == "mcp__claude_ai_YouTrack__get_issue"
 
 
@@ -483,13 +483,13 @@ def test_index_sent_once_per_session(project):
     arch_meeting.init_workspace(ws, "feature")
     pj.build_index(project, tickets=lambda t, limit=200: [], summarise=lambda b, model="haiku": {})
     agent = make_agent(ws, project=project, settings=pj.read_settings(project))
-    assert "# Project index: od-portal" in agent._prompt([], [])          # new session: the full index
+    assert "# Project index: acme-portal" in agent._prompt([], [])          # new session: the full index
     agent.session, agent.index_sent, agent.index_pending = "sess-1", agent.index_pending, None
     assert "unchanged since you read it" in agent._prompt([], [])        # resumed: only the path
     import os
     index = project / ".arch-meeting" / "index.md"
     os.utime(index, (index.stat().st_mtime + 10, index.stat().st_mtime + 10))
-    assert "# Project index: od-portal" in agent._prompt([], [])          # rebuilt: sent again
+    assert "# Project index: acme-portal" in agent._prompt([], [])          # rebuilt: sent again
     agent.reset()
     assert agent.index_sent is None
 

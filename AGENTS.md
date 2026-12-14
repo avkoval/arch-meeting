@@ -39,7 +39,7 @@ advice.yaml item — prepend new items at the TOP of the list:
   variant: proposal          # or null when general
   kind: answer               # suggestion | risk | question | argument | answer | gap
   request: "short quote of the request answered"   # only for answers to typed requests
-  evidence: ["path/file.py:L42", "ТЗ 4.7", "ODP-41"]   # required for gap
+  evidence: ["path/file.py:L42", "ТЗ 4.7", "ACP-41"]   # required for gap
   text: "…"
 ```
 

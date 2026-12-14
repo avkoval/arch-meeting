@@ -422,7 +422,7 @@ def settings_text(d: dict) -> str:
     s = d["settings"]
     lines = ["# arch-meeting project settings: committed with the repository, never tokens or passwords.",
              "# This computer's paths go to .arch-meeting-settings.local.yaml (git-ignored), e.g.",
-             "#   code: {backend: ~/work/od/backend}",
+             "#   code: {backend: ~/work/acme/backend}",
              "# Check with: arch-meeting setup . --check", ""]
     lines.append(yaml.safe_dump({"project": s["project"]}, allow_unicode=True).strip())
     lines.append(f"default_type: {s['default_type']}    # ПЕРЕВІРТЕ: {' | '.join(TYPES)}")
