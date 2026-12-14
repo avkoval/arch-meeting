@@ -74,7 +74,8 @@ def load_fixture(folder: Path) -> dict:
 
 
 def start(folder: Path, pace: str = "accelerated", model: str | None = "sonnet", max_cost: float = MAX_COST,
-          tmp: Path | None = None, provider: str = "claude", max_tokens: int = MAX_TOKENS) -> tuple[dict, dict]:
+          tmp: Path | None = None, provider: str = "claude", max_tokens: int = MAX_TOKENS,
+          lanes: str = "one") -> tuple[dict, dict]:
     """grade/start: the fixture checked, its seed copied to an isolated workspace. Returns (event, fixture)."""
     import providers as pv
     fixture = load_fixture(folder)
@@ -94,7 +95,7 @@ def start(folder: Path, pace: str = "accelerated", model: str | None = "sonnet",
     (ws / "requests.jsonl").unlink(missing_ok=True)
     grade = f"g-{datetime.datetime.now():%Y-%m-%d-%H%M%S}"
     event = {"type": "grade/started", "grade": grade, "fixture": fixture["name"], "pace": pace, "model": model,
-             "provider": provider, "max_cost_usd": max_cost, "max_tokens": max_tokens, "workspace": str(ws), "lines": len(fixture["lines"]),
+             "provider": provider, "lanes": lanes, "max_cost_usd": max_cost, "max_tokens": max_tokens, "workspace": str(ws), "lines": len(fixture["lines"]),
              "requests": len(fixture["requests"]), "checkpoints": len(fixture["checkpoints"]),
              "project": "none", "tracker": "none"}
     return event, fixture
@@ -116,8 +117,12 @@ def board(ws: Path) -> dict:
 
 
 def _found(b: dict, e: dict) -> list[tuple[str, str]]:
-    """(place, text) of everything on the board that matches one expectation."""
-    text = str(e.get("text") or e.get("diagram_has") or "").casefold()
+    """(place, text) of everything on the board that matches one expectation; ``text`` may be a list of spellings
+    of the same fact (5 серверів, п’ять серверів), any of which counts."""
+    wanted = e.get("text") or e.get("diagram_has") or ""
+    if isinstance(wanted, list):
+        return next((hits for w in wanted if (hits := _found(b, {**e, "text": w, "diagram_has": None}))), [])
+    text = str(wanted).casefold()
     hits = []
     if e.get("section") or e.get("anywhere"):
         for sid, items in b["sections"].items():
@@ -145,7 +150,9 @@ def check(b: dict, checkpoint: dict) -> list[str]:
     for e in checkpoint.get("must") or []:
         if not _found(b, e):
             where = e.get("section") or e.get("variant") or ("advice" if e.get("advice") else "the board")
-            failures.append(f'{where} has no "{e.get("text") or e.get("diagram_has")}"')
+            wanted = e.get("text") or e.get("diagram_has")
+            wanted = " | ".join(wanted) if isinstance(wanted, list) else wanted
+            failures.append(f'{where} has no "{wanted}"')
     for e in checkpoint.get("must_not") or []:
         for place, found in _found(b, e)[:1]:
             failures.append(f'{place} has "{found}", which must not be there{" yet" if e.get("anywhere") else ""}')
@@ -157,6 +164,14 @@ def check(b: dict, checkpoint: dict) -> list[str]:
 def _runs(ws: Path) -> list[dict]:
     from arch_meeting import read_jsonl, state_dir
     return read_jsonl(state_dir(ws) / "runs.jsonl")
+
+
+def _diagram_versions(ws: Path) -> dict:
+    import hashlib
+    import diagrams
+    exts = {e for spec in diagrams.FORMATS.values() for e in spec["ext"]}
+    return {str(p): hashlib.sha256(p.read_bytes()).hexdigest() for p in (ws / "variants").rglob("*")
+            if p.is_file() and p.suffix in exts} if (ws / "variants").exists() else {}
 
 
 def _diagram_times(ws: Path) -> dict:
@@ -173,8 +188,9 @@ def replay(event: dict, fixture: dict, agent, clock=time.monotonic, sleep=time.s
     requests = {int(r["at_line"]): r for r in fixture["requests"]}
     t0, released = clock(), 0
     before = _diagram_times(ws)
-    result = {**{k: event.get(k) for k in ("grade", "fixture", "pace", "model", "provider", "max_cost_usd",
-                                            "max_tokens", "workspace")},
+    versions = _diagram_versions(ws)
+    result = {**{k: event.get(k) for k in ("grade", "fixture", "pace", "model", "provider", "lanes", "models",
+                                            "max_cost_usd", "max_tokens", "workspace")}, "redraws": 0,
               "checkpoints": [], "planned": len(cps), "latency": [], "first_visual_s": None, "stopped": None}
     watch: list[dict] = []
 
@@ -193,6 +209,10 @@ def replay(event: dict, fixture: dict, agent, clock=time.monotonic, sleep=time.s
     def look():
         if result["first_visual_s"] is None and _diagram_times(ws) != before:
             result["first_visual_s"] = round(clock() - t0)
+        for path, digest in _diagram_versions(ws).items():     # a redraw: a diagram changed after its first version
+            if path in versions and versions[path] != digest:
+                result["redraws"] += 1
+            versions[path] = digest
         if watch:
             b = board(ws)
             for w in list(watch):
@@ -250,7 +270,8 @@ def replay(event: dict, fixture: dict, agent, clock=time.monotonic, sleep=time.s
         result["checkpoints"].append({"checkpoint": number, "after_line": int(cp["after_line"]),
                                       "passed": not failures, "failures": failures, "timed_out": timed_out})
     agent.stop()
-    result["runs"] = [{k: r.get(k) for k in ("run", "seconds", "cost_usd", "tokens", "error")} for r in _runs(ws)]
+    result["runs"] = [{k: r.get(k) for k in ("run", "lane", "seconds", "cost_usd", "tokens", "error")}
+                      for r in _runs(ws)]
     result["seconds"] = round(clock() - t0)
     return result
 
@@ -277,12 +298,18 @@ def summary(result: dict) -> dict:
     spent = f"${cost:.2f}" if known else f"{used / 1e6:.1f}M tokens"
     who = f"codex · {result.get('model') or 'codex default'}" if result.get("provider") == "codex" \
         else result.get("model") or "default"
+    if result.get("lanes") == "two":
+        models = result.get("models") or {}
+        who += f" · two lanes ({models.get('draw') or 'default'} / {models.get('think') or 'default'})"
+    per_lane = {lane: sum(r.get("lane") == lane for r in runs) for lane in ("draw", "think")}
     line = (f"{result['fixture']} · {who} · {passed}/{total} checkpoints · "
-            f"{len(runs)} runs · {seconds:.0f} s · {spent}")
+            f"{len(runs)} runs{' (draw ' + str(per_lane['draw']) + ', think ' + str(per_lane['think']) + ')' if result.get('lanes') == 'two' else ''}"
+            f" · {seconds:.0f} s · {spent}")
     if result.get("stopped"):
         line += f" · stopped: {result['stopped']}"
     return {"summary": line, "passed": passed, "checkpoints": total, "seconds": seconds, "cost_usd": round(cost, 6),
-            "cost": spent, "tokens": used,
+            "cost": spent, "tokens": used, "redraws": result.get("redraws"),
+            "runs_per_lane": per_lane if result.get("lanes") == "two" else None,
             "first_visual_s": result.get("first_visual_s"),
             "exit_code": 0 if passed == total and not result.get("stopped") else 1}
 
@@ -301,24 +328,36 @@ def compare(reports: list[dict]) -> list[dict]:
     rows = []
     for r in reports:
         s = summary(r)
-        rows.append({"grade": r["grade"], "provider": r.get("provider") or "claude",
-                     "model": r.get("model") or ("codex default" if r.get("provider") == "codex" else "default"),
-                     "checkpoints": f"{s['passed']}/{s['checkpoints']}", "first visual": r.get("first_visual_s"),
+        models = r.get("models") or {}
+        model = (f"{models.get('draw') or 'default'} / {models.get('think') or 'default'}" if r.get("lanes") == "two"
+                 else r.get("model") or ("codex default" if r.get("provider") == "codex" else "default"))
+        rows.append({"grade": r["grade"], "provider": r.get("provider") or "claude", "lanes": r.get("lanes") or "one",
+                     "model": model, "checkpoints": f"{s['passed']}/{s['checkpoints']}",
+                     "first visual": r.get("first_visual_s"), "redraws": r.get("redraws"),
                      "seconds": round(s["seconds"]), "cost": s["cost"]})
     return rows
 
 
 def run(folder: Path, pace: str, model: str | None, max_cost: float, out: Path, provider: str = "claude",
-        max_tokens: int = MAX_TOKENS) -> int:
+        max_tokens: int = MAX_TOKENS, lanes: str = "one") -> int:
     """The CLI: start, replay with a real agent runner, save and print the report."""
     import arch_meeting
-    event, fixture = start(folder, pace, model, max_cost, provider=provider, max_tokens=max_tokens)
+    event, fixture = start(folder, pace, model, max_cost, provider=provider, max_tokens=max_tokens, lanes=lanes)
     print(f"grade {event['grade']}: {event['fixture']}, {event['lines']} lines, {event['checkpoints']} checkpoints, "
-          f"{pace}, {provider}, model {model or 'default'}, max ${max_cost:g}\nworkspace {event['workspace']}",
+          f"{pace}, {provider}, {'two lanes' if lanes == 'two' else 'model ' + (model or 'default')}, max ${max_cost:g}"
+          f"\nworkspace {event['workspace']}",
           flush=True)
     settings = {"agent": {"provider": provider, **({"codex_model": model} if provider == "codex" and model else {})}}
-    agent = arch_meeting.Agent(Path(event["workspace"]), model, [], lambda: None, enabled=True, runner=True,
-                               settings=settings)
+    ws = Path(event["workspace"])
+    if lanes == "two":                   # the lanes' own models (set-agent-lanes); --model is for one lane
+        arch_meeting.choose_provider(ws, provider, by="serve", settings=settings)
+        [lanes_set] = arch_meeting.set_lanes(ws, "two", settings=settings)
+        event["models"] = {lane: lanes_set[lane].get("model") or (
+            f"codex default · {lanes_set[lane].get('effort')}" if provider == "codex" else None)
+            for lane in ("draw", "think")}
+        agent = arch_meeting.LaneSet(ws, [], lambda: None, settings)
+    else:
+        agent = arch_meeting.Agent(ws, model, [], lambda: None, enabled=True, runner=True, settings=settings)
     result = replay(event, fixture, agent)
     path = save(result, out)
     s = summary(result)

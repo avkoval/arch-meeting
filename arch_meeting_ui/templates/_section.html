@@ -1,10 +1,8 @@
 {# One board section: its items in the order they were said (D2). `board` adds the host's status buttons and links. #}
-{% set FIELD_LABEL = {'owner': 'відповідальний', 'due': 'строк', 'person': 'учасник', 'done': 'зроблено',
-   'next': 'далі', 'blockers': 'блокери', 'ticket': 'тікет', 'said': 'сказано', 'tracker_state': 'у трекері',
-   'title': 'назва', 'description': 'опис', 'links': 'пов’язано', 'screen': 'екран', 'kind': 'вид'} %}
+{% set FIELD_LABEL = L.fields %}
 {% macro section_items(sec, board=False) %}
 {% if sec.error %}<p class="err">{{ sec.error }}</p>{% endif %}
-{% if not sec.items %}<p class="empty">Поки порожньо.</p>{% endif %}
+{% if not sec.items %}<p class="empty">{{ L.empty }}</p>{% endif %}
 {% if board and sec['items']|selectattr('offer')|list %}<div class="row"><button class="btn sm" data-on:click="@post('/confirm/{{ sec.id }}')">Погодити запропоновані ({{ sec['items']|selectattr('offer')|list|length }})</button></div>{% endif %}
 <ol class="items">
   {% for i in sec['items'] %}
@@ -14,7 +12,7 @@
     {% for k, label in FIELD_LABEL.items() %}{% if i[k] and k != 'title' %}{% set _ = extra.append((label, i[k])) %}{% endif %}{% endfor %}
     {% if extra %}<div class="ifields">{% for label, value in extra %}<span><b>{{ label }}:</b> {{ value|join(', ') if value is iterable and value is not string else value }}</span>{% endfor %}</div>{% endif %}
     {% if i.flag %}<div class="iflag">⚠ {{ i.flag }}</div>{% endif %}
-    {% if i.evidence %}<div class="ievidence">підстава:
+    {% if i.evidence %}<div class="ievidence">{{ L.evidence }}
       {% for e in i.evidence %}{% if board and e.link %}<a href="{{ e.href }}" target="_blank">{{ e.text }}</a>{% else %}<code>{{ e.text }}</code>{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
     {% if board and i.sources %}<div class="isources muted small">джерела: {% for s in i.sources %}{{ s.text }}{% if not loop.last %} · {% endif %}{% endfor %}</div>{% endif %}
     {% if board and i.offer %}<div class="ioffer small">можливе підтвердження: {% for s in i.offer %}{{ s.ref }} ({{ s.who or s.text }}){% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}

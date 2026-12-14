@@ -45,11 +45,14 @@ arch-meeting check ~/meetings/arch          # render every diagram, list the err
 arch-meeting serve ~/meetings/arch --open   # http://127.0.0.1:8790/
 arch-meeting serve WS --model opus                   # agent model (default sonnet, or ARCH_MEETING_MODEL)
 arch-meeting serve WS --provider codex              # the agent for this meeting: claude (default) or codex
+arch-meeting init WS --language en --solo          # an English meeting; solo: one person thinking aloud
+arch-meeting prepare WS                             # before the call: draw the AS-IS from the project index
 arch-meeting serve WS --source ~/docs/project --source ~/other/docs   # read-only folders for the agent
 arch-meeting serve WS --project ~/dev/project       # default: board.yaml `project`, else the nearest parent with settings
 arch-meeting ask WS "запропонуй варіант без брокера" --tab proposal  # request from the terminal
 arch-meeting export WS -o review.html                # one static HTML page for the customer (see below)
 arch-meeting export WS --skip as-is-live --include-rejected --sources
+arch-meeting export WS --bundle                     # a ZIP: the page plus the editable diagram sources
 ```
 
 ## Export for the customer
@@ -106,6 +109,21 @@ On the page:
   settings choose the agent; the runner never switches by itself when one fails. Each keeps its own session. Codex
   runs in its `workspace-write` sandbox (writes only in the workspace, no network, so no tracker), with its own
   configured model (`agent.codex_model` to override); its runs are counted in tokens, not dollars.
+- **Meeting language.** «Мова зустрічі uk | en» on the panel (or `init --language en`): new recordings, everything
+  the agent writes, and the export, the confirmed-decisions page and `/stage` follow it; the board's own interface
+  stays Ukrainian. Attaching to a recording keeps the recording's own language.
+- **Solo («Один, вголос»).** An architecture meeting for one person thinking aloud: «Думати вголос» records the
+  microphone only, decisions the speaker states are labelled «рішення автора», the agent asks questions in the advice.
+- **Prepared baseline.** `arch-meeting prepare WS` asks the agent once, before the call, to draw the AS-IS (C1, C2)
+  from the project index as the variant `as-is-prepared`, with a source on every element; a repeat adds
+  `as-is-prepared-2`. The customer's corrections during the meeting go to `as-is-live`.
+- **Source bundle.** `export --bundle` lists every file and every comment or local path in the diagram sources:
+  review them before sending.
+- **Two lanes (a trial, off by default).** «Лінії — одна | дві» on the panel: a fast model (haiku, 30 s deadline)
+  draws `as-is-live` and section items, a deeper one (opus) writes advice and proposals; each works in its own copy
+  of the workspace and one writer moves finished edits in, never over a file someone changed meanwhile. «подумати»
+  sends a request to the deeper lane. Measured on the grading fixture it was slower and dearer than one lane, so one
+  lane stays the default; `arch-meeting grade FIXTURE --lanes two` measures it again.
 - **Друга думка** next to «Надіслати» asks the other agent (or, without it, Claude with a stronger model —
   `agent.second_opinion`) to read the open variant once; up to five findings appear in the advice.
 

@@ -174,6 +174,8 @@ def add_item(meeting_type: str, section: str, item: dict, existing: list[dict] |
         stored["sources"] = sources
     if section in AGREED and refs(item.get("possible_confirmation")):
         stored["possible_confirmation"] = refs(item["possible_confirmation"])
+    if section == "decisions" and item.get("decided_by") == "speaker":     # solo (language-solo-prepare-bundle D7)
+        stored["decided_by"] = "speaker"
     if evidence:
         stored["evidence"] = evidence
     stored["status"] = "open"
@@ -308,7 +310,7 @@ def evidence_view(ref: str, roots: list[Path]) -> dict:
 
 
 def board_sections(ws: Path, meeting_type: str, roots: list[Path] | None = None,
-                   transcript: list[dict] | None = None) -> list[dict]:
+                   transcript: list[dict] | None = None, solo: bool = False) -> list[dict]:
     """The section tabs of the meeting type with their items in the order they were said (D2); decisions and action
     items carry «пропозиція» / «погоджено HH:MM» and their sources (review 2026-12-14 provenance)."""
     roots = roots or [ws]
@@ -333,7 +335,12 @@ def board_sections(ws: Path, meeting_type: str, roots: list[Path] | None = None,
             if section in AGREED:
                 agreed = i.get("agreement") if isinstance(i.get("agreement"), dict) else None
                 view["agreed"] = bool(agreed)
-                view["label"] = f"погоджено {agreed.get('at', '')}".strip() if agreed else "пропозиція"
+                view["agreed_at"] = agreed.get("at", "") if agreed else None
+                # solo (review language-solo-prepare-bundle D7): a decision the speaker stated is theirs
+                speaker = solo and section == "decisions" and i.get("decided_by") == "speaker" and not agreed
+                view["label_key"] = "agreed" if agreed else "speaker" if speaker else "proposal"
+                view["label"] = (f"погоджено {agreed.get('at', '')}".strip() if agreed
+                                 else "рішення автора" if speaker else "пропозиція")
             if section == "tickets" and i.get("said") and i.get("tracker_state"):
                 view["mismatch"] = not _same_state(i["said"], i["tracker_state"])
                 if view["mismatch"]:

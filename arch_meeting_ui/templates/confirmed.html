@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="uk">
+<html lang="{{ L.lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{ title }} — погоджені рішення</title>
+<title>{{ title }} — {{ L.confirmed_title }}</title>
 <style>
 {{ css|safe }}
 body { background: var(--bg, #fff); }
@@ -14,13 +14,13 @@ body { background: var(--bg, #fff); }
 <body class="export">
 <main class="confirmed">
   <h1>{{ title }}</h1>
-  <p class="muted">Погоджені рішення · {{ generated }}</p>
-  <h2>Рішення</h2>
+  <p class="muted">{{ L.confirmed_heading }} · {{ generated }}</p>
+  <h2>{{ L.decisions }}</h2>
   {% if summary.decisions %}<ol>{% for d in summary.decisions %}<li>{{ d.text }}{% if d.said %} <span class="muted small">({{ d.said }})</span>{% endif %}</li>{% endfor %}</ol>
-  {% else %}<p class="muted">Погоджених рішень немає.</p>{% endif %}
-  {% if summary.action_items %}<h2>Доручення</h2>
-  <ol>{% for d in summary.action_items %}<li>{{ d.text }}{% if d.owner %} — <b>{{ d.owner }}</b>{% endif %}{% if d.due %}, до {{ d.due }}{% endif %}</li>{% endfor %}</ol>{% endif %}
-  {% if summary.proposals %}<p class="muted">Ще не погоджено: {{ summary.proposals }}.</p>{% endif %}
+  {% else %}<p class="muted">{{ L.no_confirmed }}</p>{% endif %}
+  {% if summary.action_items %}<h2>{{ L.action_items }}</h2>
+  <ol>{% for d in summary.action_items %}<li>{{ d.text }}{% if d.owner %} — <b>{{ d.owner }}</b>{% endif %}{% if d.due %}, {{ L.until }} {{ d.due }}{% endif %}</li>{% endfor %}</ol>{% endif %}
+  {% if summary.proposals %}<p class="muted">{{ L.not_agreed }} {{ summary.proposals }}.</p>{% endif %}
 </main>
 </body>
 </html>

@@ -21,7 +21,7 @@ checkpoints:
   - after_line: 34                          # a request for a C2 view; 3 servers corrected to 5
     must:
       - {anywhere: true, text: "level: C2", line: 30}
-      - {anywhere: true, text: "5 сервер", line: 33}
+      - {anywhere: true, text: ["5 сервер", "п'ять сервер", "п’ять сервер"], line: 33}
     must_not:
       - {anywhere: true, text: Keycloak}
   - after_line: 49                          # the delayed run, then Keycloak as a future change

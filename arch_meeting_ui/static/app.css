@@ -147,3 +147,7 @@ textarea { width: 100%; border: 1px solid var(--line); border-radius: 7px; paddi
 /* the agent provider switch (review lanes-provider D1) */
 .provider { font-weight: normal; margin-left: 8px; }
 .provider .btn { padding: 0 6px; }
+.langrow { gap: 6px; align-items: center; margin-top: 6px; }
+.langrow .solo { margin-left: 12px; }
+.lanesrow { gap: 6px; align-items: center; margin-top: 6px; }
+.lane { margin: 2px 0; }

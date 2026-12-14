@@ -1,22 +1,22 @@
 {% macro figure(d, zid, src, source=True, onstage=None, cls='') %}
       <figure class="fig{% if cls %} {{ cls }}{% endif %}" data-class:zoomed="$zoom == '{{ zid }}'"{% if d.row is defined %} data-style:order="$cmp ? {{ d.row }} : 0"{% endif %}>
         <figcaption>
-          <span class="ftitle">{{ d.title }}</span>{% if d.badge %} <span class="c4badge" title="Рівень C4 і система">{{ d.badge }}</span>{% endif %}
+          <span class="ftitle">{{ d.title }}</span>{% if d.badge %} <span class="c4badge" title="{{ L.c4_title }}">{{ d.badge }}</span>{% endif %}
           <span class="muted fmeta">{% if source %}{{ d.format }} · {{ d.file }}{% endif %}</span>
           <span class="zbar" data-show="$zoom == '{{ zid }}'">
-            <button class="btn sm" data-class:on="!$zl" data-on:click="$zl = 0" title="Клавіша P">Вмістити (P)</button>
-            <button class="btn sm" data-class:on="$zl == 1" data-on:click="$zl = 1" title="Клавіша W">По ширині (W)</button>
-            <button class="btn sm" data-class:on="$zl == -1" data-on:click="$zl = -1" title="Клавіша H">По висоті (H)</button>
+            <button class="btn sm" data-class:on="!$zl" data-on:click="$zl = 0" title="Клавіша P">{{ L.fit }}</button>
+            <button class="btn sm" data-class:on="$zl == 1" data-on:click="$zl = 1" title="Клавіша W">{{ L.by_width }}</button>
+            <button class="btn sm" data-class:on="$zl == -1" data-on:click="$zl = -1" title="Клавіша H">{{ L.by_height }}</button>
             <button class="btn sm" data-class:on="$zl == 1.5" data-on:click="$zl = 1.5">×1.5</button>
             <button class="btn sm" data-class:on="$zl == 2" data-on:click="$zl = 2" title="Клавіша 2">×2</button>
             <button class="btn sm" data-class:on="$zl == 3" data-on:click="$zl = 3" title="Клавіша 3">×3</button>
             <button class="btn sm" data-on:click="$zl = Math.max(0.5, ($zl > 0 ? $zl : 1) / 1.25)">−</button>
             <button class="btn sm" data-on:click="$zl = Math.min(8, ($zl > 0 ? $zl : 1) * 1.25)">+</button>
-            <span class="muted" data-text="$zl > 0 ? Math.round($zl * 100) + '%' : $zl < 0 ? 'висота' : 'весь'"></span>
+            <span class="muted" data-text="$zl > 0 ? Math.round($zl * 100) + '%' : $zl < 0 ? '{{ L.height }}' : '{{ L.whole }}'"></span>
           </span>
           {% if onstage %}<button class="btn ghost sm" title="Показати цю діаграму на екрані для Замовника (/stage)" data-on:click="@post('{{ onstage }}')">На екран</button>{% endif %}
           <button class="btn ghost sm" data-on:click="$zoom = $zoom == '{{ zid }}' ? '' : '{{ zid }}'"
-                  data-text="$zoom == '{{ zid }}' ? '✕ Закрити (Esc)' : '⤢ На весь екран'">⤢ На весь екран</button>
+                  data-text="$zoom == '{{ zid }}' ? '{{ L.close }}' : '{{ L.fullscreen }}'">{{ L.fullscreen }}</button>
         </figcaption>
         {% if d.ok %}
         <div class="pane" tabindex="0" data-class:scaled="$zoom == '{{ zid }}' && $zl > 0" data-class:tall="$zoom == '{{ zid }}' && $zl < 0"
@@ -28,7 +28,7 @@
              data-on:click="$zoom != '{{ zid }}' && ($zoom = '{{ zid }}', setTimeout(() => el.parentElement.focus(), 50))">
         </div>
         {% else %}
-        <div class="err">Не вдалося намалювати: {{ d.error or 'малюється…' }}</div>
+        <div class="err">{{ L.not_drawn }} {{ d.error or L.drawing }}</div>
         <pre class="src">{{ d.text }}</pre>
         {% endif %}
         {% if source %}<details class="srcbox"><summary>джерело</summary><pre class="src">{{ d.text }}</pre><p class="muted">{{ d.path }}</p></details>{% endif %}

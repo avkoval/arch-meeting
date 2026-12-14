@@ -440,3 +440,11 @@ def test_compare_saved_reports(tmp_path):
     old = {**saved, "checkpoints": 2, "passed": 1}            # a report saved before 0.8.0
     rows = grading.compare([saved, old])
     assert [r["checkpoints"] for r in rows] == ["1/2", "1/2"] and rows[0]["cost"] == "$0.59"
+
+
+@scenario("check-checkpoint", "a check may list several spellings of the same fact; any of them counts")
+def test_check_spellings():
+    b = board(variants={"as-is-live": {"meta": "", "diagrams": {"02.d2": "За nginx працюють п’ять серверів застосунку"}}})
+    cp = {"must": [{"anywhere": True, "text": ["5 сервер", "п'ять сервер", "п’ять сервер"]}]}
+    assert grading.check(b, cp) == []
+    assert grading.check(board(), cp) == ['the board has no "5 сервер | п\'ять сервер | п’ять сервер"']

@@ -1,4 +1,4 @@
-{% from "_figure.html" import figure %}{% from "_section.html" import section_items %}
+{% from "_figure.html" import figure with context %}{% from "_section.html" import section_items with context %}
 <main id="stage" class="stage" data-revision="{{ s.revision }}">
   {% if s.kind == "diagram" %}
   <p class="stagehead muted">{{ s.variant }}</p>

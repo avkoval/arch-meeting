@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml
 
+import language as lg
 import meeting_types as mt
 from meeting_types import DomainError
 
@@ -63,7 +64,8 @@ def public(data: dict) -> dict:
     """The public board: what a revision holds (D7). Items keep their text, fields, status and agreement label;
     sources, evidence, offers and who added them are left out; diagrams keep title, badge and render key."""
     sections = []
-    for s in data["sections"]:
+    lang = data.get("language") or lg.DEFAULT
+    for s in lg.relabel(data["sections"], lang):     # the customer sees the meeting's language (D4)
         keep = ("id", "text", "at", "status", "label", "agreed", *mt.SECTIONS.get(s["id"], {}).get("fields", []))
         sections.append({"id": s["id"], "title": s["title"],
                          "items": [{k: i[k] for k in keep if i.get(k) not in (None, "", [])} for i in s["items"]]})
@@ -71,7 +73,7 @@ def public(data: dict) -> dict:
                  "summary": v["summary"], "pros": v["pros"], "cons": v["cons"], "questions": v["questions"],
                  "diagrams": [{"file": d["file"], "title": d["title"], "badge": d.get("badge"), "key": d["key"]}
                               for d in v["diagrams"]]} for v in data["variants"]]
-    return {"title": data["title"], "sections": sections, "variants": variants}
+    return {"title": data["title"], "sections": sections, "variants": variants, "language": lang}
 
 
 def latest(ws: Path) -> tuple[int, dict | None]:
@@ -87,8 +89,8 @@ def latest(ws: Path) -> tuple[int, dict | None]:
 def changes(old: dict | None, new: dict) -> list[str]:
     """What differs between two revisions: ``variant/file`` of a redrawn diagram, ``section/item`` of a new or
     changed item."""
-    if old is None:
-        return []
+    if old is None or old.get("language", lg.DEFAULT) != new.get("language", lg.DEFAULT):
+        return []                       # a new language relabels everything; nothing new was said
     before = {f"{v['id']}/{d['file']}": d["key"] for v in old["variants"] for d in v["diagrams"]}
     items = {f"{s['id']}/{i['id']}": i for s in old["sections"] for i in s["items"]}
     out = [f"{v['id']}/{d['file']}" for v in new["variants"] for d in v["diagrams"]
@@ -132,8 +134,9 @@ def stage_view(ws: Path) -> dict:
     """What /stage shows: the selected view from the last published revision, its caption and highlight."""
     n, snap = latest(ws)
     view = selected(ws)
+    lang = (snap or {}).get("language") or lg.DEFAULT
     out = {"revision": n, "title": (snap or {}).get("title", ""), "kind": "title", "caption": None,
-           "highlight": False}
+           "highlight": False, "language": lang}
     if not snap or not view:
         return out
     changed = snap.get("changed") or []
@@ -142,7 +145,7 @@ def stage_view(ws: Path) -> dict:
         if sec:
             new = [i for i in sec["items"] if f"{sec['id']}/{i['id']}" in changed]
             out.update(kind="section", section=sec,
-                       caption=f"Зафіксовано: {new[-1]['text']}" if new else None)
+                       caption=f"{lg.LABELS[lang]['recorded']} {new[-1]['text']}" if new else None)
         return out
     v = next((v for v in snap["variants"] if v["id"] == view["variant"]), None)
     d = next((d for d in (v or {}).get("diagrams", []) if d["file"] == view["diagram"]), None)

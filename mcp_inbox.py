@@ -44,6 +44,8 @@ TOOLS = [
          "possible_confirmation": {"type": "array", "items": {"type": "string"},
                                    "description": "decisions/action items: a line that may show agreement; the host "
                                                   "confirms"},
+         "decided_by": {"type": "string", "enum": ["speaker"],
+                        "description": "solo meetings only: a decision the speaker stated themselves"},
          "fields": {"type": "object", "description": "section fields: owner, due, person, ticket, said, "
                                                      "tracker_state, title, description, links, screen, kind"}}}},
     {"name": "mark_handled",
@@ -111,7 +113,7 @@ def handle(message: dict, session: str | None, host: str | None, board) -> tuple
         elif name == "add_section_item":
             item = {"text": args.get("text"), "at": args.get("at"), "evidence": args.get("evidence"),
                     "sources": args.get("sources"), "possible_confirmation": args.get("possible_confirmation"),
-                    **(args.get("fields") or {})}
+                    "decided_by": args.get("decided_by"), **(args.get("fields") or {})}
             out = board.add_item(str(args.get("section") or ""), item, by)
         elif name == "mark_handled":
             out = board.mark_handled(session, [str(r) for r in args.get("requests") or []])

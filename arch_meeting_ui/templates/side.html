@@ -10,8 +10,14 @@
       <button class="btn ghost" data-on:click="confirm('Зупинити запис voice-to-clip?') && @post('/control/stoprecord')">Зупинити запис</button>
       {% else %}
       <button class="btn primary" data-on:click="@post('/control/listen')">Слухати поточний запис</button>
-      <button class="btn" data-on:click="@post('/control/record')">Записувати і слухати</button>
+      <button class="btn" data-on:click="@post('/control/record')">{% if solo %}Думати вголос{% else %}Записувати і слухати{% endif %}</button>
       {% endif %}
+    </div>
+    <div class="row small langrow" title="Мова розпізнавання, діаграм, записів на дошці, порад і експорту; інтерфейс дошки лишається українським">
+      Мова зустрічі:
+      {% for l in ['uk', 'en'] %}{% if language == l %}<b>{{ l }}</b>{% else %}<button class="btn ghost small" data-on:click="@post('/control/lang-{{ l }}')">{{ l }}</button>{% endif %}{% if not loop.last %} | {% endif %}{% endfor %}
+      {% if meeting_type == 'architecture' %}<label class="solo" title="Одна людина думає вголос: запис лише з мікрофона, рішення — її власні">
+        <input type="checkbox" {% if solo %}checked{% endif %} data-on:change="@post(evt.target.checked ? '/control/solo-on' : '/control/solo-off')"> Один, вголос</label>{% endif %}
     </div>
     {% if listen.recent %}
     <ul class="heard">{% for l in listen.recent %}<li><span class="t">{{ l.t }}</span> <b>{{ l.who }}</b>: {{ l.text }}</li>{% endfor %}</ul>
@@ -25,6 +31,7 @@
                 data-on:keydown="evt.ctrlKey && evt.key == 'Enter' && (evt.preventDefault(), el.form.requestSubmit())"></textarea>
       <div class="row">
         <button class="btn primary" type="submit">Надіслати (Ctrl+Enter)</button>
+        {% if lanes.mode == 'two' %}<label class="small" title="Запит піде повільній лінії, що думає: поради, прогалини, нові варіанти"><input type="checkbox" data-bind:think> подумати</label>{% endif %}
         {% if review.available %}<button class="btn ghost" type="button" title="Інший агент один раз читає відкритий варіант; зауваження з'являться в порадах" data-show="!$cmp" data-on:click="@post('/review')">{{ review.label }}</button>{% endif %}
         <span class="muted" data-text="$cmp ? ('контекст: ' + $left + ' ⇆ ' + $right) : ('контекст: ' + $tab)"></span>
       </div>
@@ -95,6 +102,11 @@
       <label>Пауза <input type="range" min="1" max="60" data-bind:quiet data-on:change="@post('/control/pace')"> <b data-text="$quiet + ' с'"></b></label>
       <label>або рядків <input type="number" min="1" max="30" data-bind:batch data-on:change="@post('/control/pace')"></label>
     </div>
+    <div class="row small lanesrow" title="Дві лінії: швидка модель малює as-is-live і записи розділів, глибша — пише поради й варіанти (пробно)">
+      Лінії:
+      {% for m, label in [('one', 'одна'), ('two', 'дві')] %}{% if lanes.mode == m %}<b>{{ label }}</b>{% else %}<button class="btn ghost small" data-on:click="@post('/control/lanes-{{ m }}')">{{ label }}</button>{% endif %}{% if not loop.last %} | {% endif %}{% endfor %}
+    </div>
+    {% for l in lanes.rows %}<p class="small lane">{{ l.text }}{% if l.conflicts or l.over_deadline %} <span class="muted">· конфліктів {{ l.conflicts }}, не вклалась {{ l.over_deadline }}</span>{% endif %}{% if l.error %} <span class="err">{{ l.error }}</span>{% endif %}</p>{% endfor %}
     <p class="muted small usage">{{ usage.session }}{% if usage.meeting %} · {{ usage.meeting }}{% endif %}</p>
     <div class="pace" title="Розмір сесії, після якого наступний запуск почне нову сесію; лише для цієї зустрічі, типове значення — у налаштуваннях проєкту">
       <label>Ліміт контексту <input type="range" min="{{ usage.slider.from }}" max="{{ usage.slider.to }}" step="{{ usage.slider.step }}" data-bind:ctxk data-on:change="@post('/control/context-limit')"> <b data-text="$ctxk + ' тис.'"></b></label>

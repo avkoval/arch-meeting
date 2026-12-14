@@ -1,0 +1,131 @@
+#+TITLE: Event model review — arch-meeting: meeting language, solo mode, prepared baseline, source bundle
+#+DATE: 2026-12-14
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]]. Batch 5 of [[file:review-2026-12-14-copilot-ideas-c4.org][the 2026-12-14 decisions
+review]]: D10 (meeting language), D27 (solo mode), D12 (prepare the starting picture) and D26 (the export includes
+the editable diagram sources). Batch 4b (two lanes, [[file:review-2026-12-14-lanes-provider.org][approved]]) waits.
+Nothing here is implemented yet.
+
+Approved 2026-12-14
+
+* What changes, in one paragraph
+
+A meeting has a language, uk or en: new recordings use it, the agent writes the board in it, and the export, the
+confirmed-decisions page and the stage label everything in it; the board's own interface and the private panel stay
+Ukrainian. An architecture meeting can be a solo session: one person thinks aloud into the microphone, the agent draws
+and asks questions in the advice, and decisions the speaker states are marked as theirs. =arch-meeting prepare WS=
+draws the AS-IS from the project index before the call, as a new baseline with sources. =arch-meeting export WS
+--bundle= writes a ZIP with the export page and the editable diagram sources, and lists every file and every line that
+looks private, so the host reviews it before sending.
+
+* Decisions built into the model — approve or change
+
+** ACCEPTED D1 The language is set per meeting in =board.yaml=; no language means uk
+*Recommendation: accept.* =arch-meeting init WS --language en= and a panel switch «Мова зустрічі uk | en» next to
+«Записувати і слухати». A change applies to the next recording and the next agent run; what is on the board is not
+translated. Existing boards stay Ukrainian.
+Slice: [[file:event-model.yaml::choose-meeting-language][choose-meeting-language]].
+
+** ACCEPTED D2 Recording follows the meeting's language; attaching follows the recording's
+*Recommendation: accept.* «Записувати і слухати» starts =voice-to-clip --meeting --language en=. «Слухати поточний
+запис» reads the recording's =meta.json=; when its language differs from the meeting's, the log says so and
+recognition is left as it is.
+Slice: [[file:event-model.yaml::listen-in-language][listen-in-language]].
+
+** ACCEPTED D3 The agent writes the board in the meeting's language; advice and its answer line stay Ukrainian
+*Recommendation: accept.* Diagram labels, variant texts and section items are what the customer sees, so they follow
+the meeting. Advice, the log and the run's answer line are for our side (question 1).
+Slice: [[file:event-model.yaml::write-in-language][write-in-language]].
+
+** ACCEPTED D4 Customer-visible labels follow the language: the export, the confirmed-decisions page and the stage
+*Recommendation: accept.* One table of labels per language (contents, variant, status, pros, cons, questions,
+remarks, download, section titles, «пропозиція» / «погоджено», the stage caption). The page's =lang= follows too.
+Slice: [[file:event-model.yaml::show-in-language][show-in-language]].
+
+** ACCEPTED D5 Solo is an option of the architecture meeting
+*Recommendation: accept.* =arch-meeting init WS --solo= or the panel's «Один, вголос»; it keeps the variants,
+sections and instructions of the architecture type and adds a solo part to them. Other meeting types refuse it.
+Slice: [[file:event-model.yaml::set-solo-mode][set-solo-mode]].
+
+** ACCEPTED D6 A solo recording takes the microphone only; an attached two-channel recording keeps its channels
+*Recommendation: accept.* In a solo meeting the panel button reads «Думати вголос» and starts =voice-to-clip --listen=
+in the meeting's language. Attaching to a =--meeting= recording keeps Me and Them as recorded.
+Slice: [[file:event-model.yaml::listen-solo][listen-solo]].
+
+** ACCEPTED D7 The speaker's own decisions are labelled theirs; the agent's ideas stay proposals
+*Recommendation: accept.* In a solo meeting the agent writes =decided_by: speaker= on a decision the speaker states,
+with the lines (D6 of batch 3 keeps the sources); the board labels it «рішення автора» (question 2). An item without it
+is «пропозиція». Outside solo, =decided_by= is ignored and =arch-meeting check= warns. The agent asks clarifying
+questions as advice of kind question.
+Slice: [[file:event-model.yaml::think-aloud-run][think-aloud-run]].
+
+** ACCEPTED D8 =arch-meeting prepare WS= draws a new baseline from the project index, once, before the call
+*Recommendation: accept.* One run of the meeting's provider and model, with the project index and the C4
+convention (C1 and C2), writes the variant =as-is-prepared= (kind as-is, «AS-IS — з документації (date)») with a
+source for every element. A repeat writes =as-is-prepared-2= and keeps the first. The run may write only its new
+folder; anything else it changed is restored and named. If no diagram renders, the folder is removed. Without a
+linked project and its index the command says how to build one. During the meeting, =as-is-live= is based on the
+prepared baseline and the prepared one is never edited (question 3).
+Slice: [[file:event-model.yaml::prepare-baseline][prepare-baseline]].
+
+** ACCEPTED D9 =export --bundle= writes a ZIP: the page, the diagram sources, the files they include, a README
+*Recommendation: accept.* The same =--only=, =--skip= and =--include-rejected= filters as the page. Sources go under
+=sources/<variant>/=; workspace files they include (PlantUML =!include=, D2 imports) go at the same relative path;
+includes from outside the workspace are named and left out. =variant.yaml= is left out (it holds sources and paths;
+the page has its texts, question 4). A diagram that does not render is still in the bundle. The README names the tool
+for each format.
+Slice: [[file:event-model.yaml::export-source-bundle][export-source-bundle]].
+
+** ACCEPTED D10 The host reviews the bundle before sending: every file, and the lines that look private
+*Recommendation: accept.* The command prints every file with its size and a =review:= line for each comment and each
+local path (=/home/…=, =~/…=) in the sources. It does not change the sources; the host edits and exports again.
+
+* Open questions
+
+1. [@1]  D3: in an English meeting, should the advice also be in English (for an English-speaking colleague on our side), DECIDED: yes, the language is the same as the meeting
+   or stay Ukrainian? Recommendation: Ukrainian; it is our private panel.
+2. [@2]  D7: the label for the speaker's own decision — «рішення автора», «моє рішення», or no label at all? DECIDED: yes authors
+   Recommendation: «рішення автора»; the export may be read by someone else later.
+3. [@3]  D8: which model draws the prepared baseline — the meeting's model, or a stronger one (fable) since it runs DECIDED: meeting
+   once? Recommendation: the meeting's model; =--model= on =prepare= changes it.
+4. [@4]  D9: should the bundle also carry the variant texts in an editable form (Markdown without sources and paths)? DECIDED: ok no need for now
+   Recommendation: not now; the page has them, and the request on the call was about the diagrams.
+
+* Changes after the review (2026-12-14)
+
+- Question 1: in an English meeting the advice and the run's answer line are in English too — everything the agent
+  writes follows the meeting's language; only the board's own interface stays Ukrainian. D3 changes accordingly;
+  [[file:event-model.yaml::write-in-language][write-in-language]] has the new scenario.
+
+* Completeness check
+
+- =language=: =init --language=, the panel → =board.yaml=; the recording's =language= from its =meta.json=.
+- =solo=: =init --solo=, the panel → =board.yaml=; the recording's =mode= (=meeting= or =listen=) from =meta.json=.
+- =decided_by=: the agent's section item (=add_section_item= gains the field); the label is computed on the board.
+- The prepared baseline's sources: written by the run into =variant.yaml= =sources= and each element's comment.
+- Bundle includes: parsed from PlantUML =!include= / =!includesub= and D2 =@file= / =...@file= imports.
+- Private-looking lines: comments by format (=#=, =//=, ='=, =%%=) and paths starting with =/home/=, =/Users/=, =~/=.
+
+Gaps to settle while implementing, not decisions: the agent cannot be stopped from writing outside the new folder
+during =prepare=, so the runner compares the workspace before and after and restores; draw.io files embed no
+includes.
+
+* Implementation order
+
+1. [@1]  D10 (language), as it touches the recorder, the prompt and every customer-visible page.
+2. [@2]  D27 (solo), on top of the recorder change.
+3. [@3]  D12 (prepare) and D26 (bundle), independent of each other. Release 0.9.0 when all four are in.
+
+* Review checklist
+
+- [X] =choose-meeting-language= — new
+- [X] =listen-in-language= — new
+- [X] =write-in-language= — new; changed after the review (question 1)
+- [X] =show-in-language= — new
+- [X] =set-solo-mode= — new
+- [X] =listen-solo= — new
+- [X] =think-aloud-run= — new
+- [X] =prepare-baseline= — new
+- [X] =export-source-bundle= — new

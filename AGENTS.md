@@ -28,6 +28,7 @@ A section item — APPEND new items at the END of the list; give each a new `id`
   evidence: ["src/export/views.py:L88", "ТЗ 4.7", "#212"]   # required in gaps and code-constraints
   sources: [t-41, t-42, r-7]  # ALWAYS: the transcript lines (t-N, numbered in the prompt) and requests it comes from
   possible_confirmation: [t-52]   # decisions and action items only: a later line that may show the other side agreed
+  decided_by: speaker        # solo meetings only (see the prompt): a decision the speaker stated themselves
   status: open                # open | done | dropped — set by people; always write `open`, never change it
 ```
 

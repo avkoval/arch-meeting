@@ -104,6 +104,17 @@ glossary:
     same folder every run, so the lane's session can be resumed
   writer: the one place that moves a finished lane run's edits from its lane copy into the workspace, file by file,
     when nobody changed those files in the workspace meanwhile
+  meeting language: uk or en, `language` in board.yaml (none means uk); the language of the recording, of what the
+    agent writes on the board and of the customer-visible labels of the export and the stage. The board's own
+    interface and the private panel stay Ukrainian
+  solo mode: an architecture meeting with one person thinking aloud (solo set to true in board.yaml); recorded from the
+    microphone only (voice-to-clip --listen); decisions the speaker states are theirs, the agent's own ideas stay
+    proposals
+  prepared baseline: an as-is variant drawn before the meeting from the project index by one agent run
+    (arch-meeting prepare WS), every element with its sources; never edited afterwards, the customer's corrections go
+    to as-is-live
+  source bundle: a ZIP with the export page and the editable diagram sources of the exported variants, with the
+    workspace-local files they include (arch-meeting export WS --bundle)
 chapters:
   - {id: board, title: Board}
   - {id: agent, title: Agent}
@@ -119,6 +130,10 @@ chapters:
   - {id: stage, title: Customer stage}
   - {id: providers, title: Agent providers}
   - {id: lanes, title: Two lanes}
+  - {id: language, title: Meeting language}
+  - {id: solo, title: Solo mode}
+  - {id: prepare, title: Preparing the meeting}
+  - {id: bundle, title: Diagram sources for the customer}
 
 screens:
   board:
@@ -1994,6 +2009,13 @@ slices:
           - {type: advice/given, text: Keycloak для входу}
         when: {type: grade/check, checkpoint: 1}
         then: [{type: grade/checkpoint-failed, failures: ['advice has "Keycloak для входу", which must not be there yet']}]
+      - name: a check may list several spellings of the same fact; any of them counts
+        given:
+          - {type: grade/checkpoint-reached, checkpoint: 3,
+             expect: {must: [{anywhere: true, text: ['5 сервер', 'п''ять сервер', 'п’ять сервер']}]}}
+          - {type: variant/edited, variant: as-is-live, contains: 'За nginx працюють п’ять серверів застосунку'}
+        when: {type: grade/check, checkpoint: 3}
+        then: [{type: grade/checkpoint-passed, checkpoint: 3}]
       - name: the private advice is checked only when the checkpoint asks for it
         given:
           - {type: grade/checkpoint-reached, checkpoint: 4, expect: {must: [{advice: gap, text: cron}]}}
@@ -2649,3 +2671,268 @@ slices:
       - name: with one lane the panel stays as it is
         given: [{type: agent/lanes-set, lanes: one}]
         then: {lanes: absent}
+
+  # ── Meeting language (review 2026-12-14 D10) ───────────────────────────────────────────────────────────────────
+  - id: choose-meeting-language
+    chapter: language
+    type: state-change
+    screen: board
+    command: meeting/choose-language
+    route: 'arch-meeting init WS --language en; panel: Мова зустрічі uk | en, next to «Записувати і слухати»'
+    events: [meeting/language-chosen]
+    gwt:
+      - name: a new meeting is in English from the start
+        given: []
+        when: {type: meeting/choose-language, cli: 'arch-meeting init ~/meetings/acme-review --language en'}
+        then: [{type: meeting/language-chosen, language: en, written_to: board.yaml}]
+      - name: a board without a language is Ukrainian, as before
+        given: [{type: workspace/loaded, board: {title: Огляд}}]
+        when: {type: meeting/choose-language, read: true}
+        then: [{type: meeting/language-chosen, language: uk, by: default}]
+      - name: the host changes the language on the panel; what is already on the board is not translated
+        given:
+          - {type: meeting/language-chosen, language: uk}
+          - {type: section/item-added, section: decisions, item: i-2, text: Черга на RabbitMQ}
+        when: {type: meeting/choose-language, language: en}
+        then: [{type: meeting/language-chosen, language: en, from: next recording and next agent run,
+                items_kept: [i-2]}]
+      - name: an unknown language is refused
+        given: []
+        when: {type: meeting/choose-language, language: de}
+        then_error: 'invalid: language must be uk or en'
+      - name: the language is chosen only from this computer
+        given: []
+        when: {type: meeting/choose-language, language: en, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: listen-in-language
+    chapter: language
+    type: state-change
+    screen: board
+    command: listening/start
+    route: 'arch-meeting listen WS --record | --attach; panel: «Записувати і слухати», «Слухати поточний запис»'
+    events: [listening/started]
+    gwt:
+      - name: a new recording is started in the meeting's language
+        given: [{type: meeting/language-chosen, language: en}]
+        when: {type: listening/start, mode: record}
+        then: [{type: listening/started, mode: record, started: 'voice-to-clip --meeting --language en'}]
+      - name: attaching follows the recording's own language and says when it differs from the meeting's
+        given: [{type: meeting/language-chosen, language: en}]
+        when: {type: listening/start, mode: attach, recording: {folder: ~/meetings/20261215-100000, language: uk}}
+        then: [{type: listening/started, mode: attach, recording_language: uk,
+                log: 'запис ведеться мовою uk, зустріч — en; розпізнавання не змінюється'}]
+
+  - id: write-in-language
+    chapter: language
+    type: automation
+    read_model: agent-inbox
+    command: agent/run
+    events: [agent/run-started]
+    gwt:
+      - name: an English meeting gets everything the agent writes in English, the advice and its answer included
+        given:
+          - {type: meeting/language-chosen, language: en}
+          - {type: transcript/lines-received, lines: [t-12]}
+        when: {type: agent/run, items: [t-12]}
+        then: [{type: agent/run-started, prompt_includes: ['Meeting language: en — write diagram labels, variant
+                texts, section items, advice and your one-line answer in English']}]
+      - name: a Ukrainian meeting's prompt says nothing new
+        given: [{type: meeting/language-chosen, language: uk, by: default}]
+        when: {type: agent/run, items: [t-12]}
+        then: [{type: agent/run-started, prompt_excludes: [Meeting language]}]
+
+  - id: show-in-language
+    chapter: language
+    type: state-view
+    screen: export
+    read_model: customer-labels
+    events: [meeting/language-chosen, meeting/summary-exported, stage/revision-published]
+    gt:
+      - name: the export of an English meeting has English labels and section titles
+        given:
+          - {type: meeting/language-chosen, language: en}
+          - {type: section/item-added, section: action-items, item: i-3, owner: PM, due: '2026-12-20'}
+        params: {page: 'arch-meeting export WS'}
+        then: {labels: [Contents, Variant, Status, Pros, Cons / risks, Questions for discussion, General remarks,
+                        Download remarks], section_titles: [Decisions, Action items], html_lang: en}
+      - name: the confirmed-decisions page of an English meeting is in English
+        given:
+          - {type: meeting/language-chosen, language: en}
+          - {type: decision/confirmed, item: i-5}
+        params: {page: 'arch-meeting export WS --confirmed'}
+        then: {heading: Confirmed decisions, empty: No confirmed decisions.}
+      - name: the stage of an English meeting labels proposals and agreements in English
+        given:
+          - {type: meeting/language-chosen, language: en}
+          - {type: stage/selected, view: {section: decisions}}
+          - {type: decision/confirmed, item: i-5, at: '14:31'}
+        params: {page: /stage}
+        then: {labels: [proposal, 'agreed 14:31'], caption_prefix: 'Recorded:'}
+      - name: a Ukrainian meeting's export is unchanged
+        given: [{type: meeting/language-chosen, language: uk, by: default}]
+        params: {page: 'arch-meeting export WS'}
+        then: {labels: [Зміст, Варіант, Статус], html_lang: uk}
+
+  # ── Solo mode (review 2026-12-14 D27) ──────────────────────────────────────────────────────────────────────────
+  - id: set-solo-mode
+    chapter: solo
+    type: state-change
+    screen: board
+    command: meeting/set-solo
+    route: 'arch-meeting init WS --solo; panel: «Один, вголос»'
+    events: [meeting/solo-set]
+    gwt:
+      - name: an architecture meeting becomes a solo session; variants, sections and instructions stay
+        given: [{type: meeting/type-chosen, meeting_type: architecture}]
+        when: {type: meeting/set-solo, solo: true}
+        then: [{type: meeting/solo-set, solo: true, written_to: board.yaml, sections: [variants, decisions,
+                action-items]}]
+      - name: solo is an option of the architecture meeting only
+        given: [{type: meeting/type-chosen, meeting_type: daily}]
+        when: {type: meeting/set-solo, solo: true}
+        then_error: 'invalid: solo is an option of the architecture meeting'
+      - name: solo is set only from this computer
+        given: []
+        when: {type: meeting/set-solo, solo: true, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: listen-solo
+    chapter: solo
+    type: state-change
+    screen: board
+    command: listening/start
+    route: 'panel: «Думати вголос» (instead of «Записувати і слухати» in a solo meeting)'
+    events: [listening/started]
+    gwt:
+      - name: a solo recording takes the microphone only
+        given:
+          - {type: meeting/solo-set, solo: true}
+          - {type: meeting/language-chosen, language: uk, by: default}
+        when: {type: listening/start, mode: record}
+        then: [{type: listening/started, mode: record, started: 'voice-to-clip --listen --language uk'}]
+      - name: attaching to a two-channel recording keeps its Me and Them labels
+        given: [{type: meeting/solo-set, solo: true}]
+        when: {type: listening/start, mode: attach, recording: {folder: ~/meetings/20261215-100000, mode: meeting}}
+        then: [{type: listening/started, mode: attach, channels: [Me, Them],
+                log: 'запис двоканальний: рядки Them лишаються Them'}]
+
+  - id: think-aloud-run
+    chapter: solo
+    type: automation
+    read_model: agent-inbox
+    command: agent/run
+    events: [agent/run-started, section/item-added, advice/given]
+    gwt:
+      - name: a solo run is told it hears one person thinking aloud and may ask them questions in advice
+        given:
+          - {type: meeting/solo-set, solo: true}
+          - {type: transcript/lines-received, lines: [t-8], who: Me}
+        when: {type: agent/run, items: [t-8]}
+        then: [{type: agent/run-started, prompt_includes: ['Solo session: one person thinking aloud (Me);
+                decisions they state are theirs — write decided_by: speaker; ask clarifying questions as advice
+                of kind question']}]
+      - name: a decision the speaker states is theirs, with its lines; the agent's own idea stays a proposal
+        given:
+          - {type: meeting/solo-set, solo: true}
+          - {type: section/item-added, section: decisions, item: i-1, text: Черга на RabbitMQ,
+             decided_by: speaker, sources: [{line: t-8, who: Me}]}
+          - {type: section/item-added, section: decisions, item: i-2, text: Окрема БД для звітів,
+             sources: [{line: t-9, who: Me}]}
+        when: {type: agent/run, read: board}
+        then: [{type: section/item-added, item: i-1, label: рішення автора, sources: [t-8]},
+               {type: section/item-added, item: i-2, label: пропозиція}]
+      - name: decided_by is used only in a solo meeting; with a customer only the host confirms
+        given: [{type: meeting/type-chosen, meeting_type: architecture}]
+        when: {type: agent/run, writes: {section: decisions, decided_by: speaker}}
+        then: [{type: section/item-added, label: пропозиція, check_warning: 'decided_by: speaker outside a solo meeting'}]
+
+  # ── Preparing the meeting (review 2026-12-14 D12) ──────────────────────────────────────────────────────────────
+  - id: prepare-baseline
+    chapter: prepare
+    type: state-change
+    screen: terminal
+    command: baseline/prepare
+    route: 'arch-meeting prepare WS'
+    events: [baseline/prepared, baseline/prepare-failed]
+    gwt:
+      - name: one run draws the AS-IS from the project index into a new baseline, each element with its sources
+        given:
+          - {type: meeting/project-linked, project: ~/dev/acme-portal}
+          - {type: index/built, project: ~/dev/acme-portal, file: .arch-meeting/index.md}
+        when: {type: baseline/prepare, cli: 'arch-meeting prepare ~/meetings/acme-review'}
+        then: [{type: baseline/prepared, variant: as-is-prepared, kind: as-is,
+                title: 'AS-IS — з документації (2026-12-15)', diagrams: [01-context.d2, 02-containers.d2],
+                levels: [C1, C2], sources: ['docs/architecture.md', 'docker-compose.yml', '#212'],
+                check: passed, provider: claude, seconds: 140}]
+      - name: an existing baseline is kept; a repeat prepares a new one next to it
+        given: [{type: baseline/prepared, variant: as-is-prepared}]
+        when: {type: baseline/prepare}
+        then: [{type: baseline/prepared, variant: as-is-prepared-2, kept: [as-is-prepared]}]
+      - name: the run may write only its new variant; anything else it changed is put back and named
+        given: [{type: meeting/project-linked, project: ~/dev/acme-portal}]
+        when: {type: baseline/prepare, run_changed: [variants/as-is-prepared/01-context.d2, sections/decisions.yaml]}
+        then: [{type: baseline/prepared, variant: as-is-prepared, restored: [sections/decisions.yaml]}]
+      - name: without a linked project or its index there is nothing to draw from
+        given: []
+        when: {type: baseline/prepare}
+        then_error: 'not-found: no project index (arch-meeting index PROJECT, then serve or init with --project)'
+      - name: a run that leaves no rendering diagram fails and leaves no half baseline
+        given: [{type: index/built, project: ~/dev/acme-portal}]
+        when: {type: baseline/prepare, render: {as-is-prepared/01-context.d2: 'syntax error (line 4)'}}
+        then: [{type: baseline/prepare-failed, error: 'as-is-prepared/01-context.d2: syntax error (line 4)',
+                folder: removed}]
+      - name: during the meeting the customer's corrections go to as-is-live, based on the prepared baseline
+        given: [{type: baseline/prepared, variant: as-is-prepared}]
+        when: {type: baseline/prepare, read: instructions}
+        then: [{type: baseline/prepared, instructions_say: ['as-is-live is based_on the prepared baseline',
+                'never edit as-is-prepared']}]
+
+  # ── Diagram sources for the customer (review 2026-12-14 D26) ───────────────────────────────────────────────────
+  - id: export-source-bundle
+    chapter: bundle
+    type: state-change
+    screen: terminal
+    command: meeting/export-bundle
+    route: 'arch-meeting export WS --bundle [-o FILE.zip] [--only …] [--skip …]'
+    events: [meeting/bundle-exported]
+    gwt:
+      - name: the bundle holds the export page and the diagram sources of the exported variants
+        given:
+          - {type: workspace/variant-loaded, variant: as-is, diagrams: [01-context.d2]}
+          - {type: workspace/variant-loaded, variant: proposal-queue, diagrams: [10-inside.d2, 20-flow.puml]}
+        when: {type: meeting/export-bundle, cli: 'arch-meeting export WS --bundle'}
+        then: [{type: meeting/bundle-exported, file: acme-review-2026-12-15.zip,
+                files: [index.html, README.txt, sources/as-is/01-context.d2, sources/proposal-queue/10-inside.d2,
+                        sources/proposal-queue/20-flow.puml], left_out: [variant.yaml, advice, transcript, log]}]
+      - name: the bundle follows the same variant filters as the page
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-queue}
+          - {type: variant/status-changed, variant: proposal-kafka, status: rejected}
+        when: {type: meeting/export-bundle, cli: 'arch-meeting export WS --bundle --skip as-is-live'}
+        then: [{type: meeting/bundle-exported, variants: [as-is, proposal-queue], left_out: [as-is-live, proposal-kafka]}]
+      - name: a workspace file a diagram includes goes with it at the same relative path
+        given: [{type: workspace/variant-loaded, variant: proposal-queue, diagrams: [20-flow.puml],
+                 includes: ['!include ../common/style.puml']}]
+        when: {type: meeting/export-bundle}
+        then: [{type: meeting/bundle-exported, files: [sources/proposal-queue/20-flow.puml, sources/common/style.puml]}]
+      - name: an include from outside the workspace is not copied and is named
+        given: [{type: workspace/variant-loaded, variant: proposal-queue, includes: ['!include ~/plantuml/acme.puml']}]
+        when: {type: meeting/export-bundle}
+        then: [{type: meeting/bundle-exported, warnings: ['proposal-queue/20-flow.puml includes ~/plantuml/acme.puml
+                from outside the workspace: not in the bundle']}]
+      - name: the host sees every file and the lines that look private before sending
+        given: [{type: workspace/variant-loaded, variant: proposal-queue,
+                 lines: ['# TODO уточнити ліцензію', 'note: see /home/user/acme/notes.md']}]
+        when: {type: meeting/export-bundle}
+        then: [{type: meeting/bundle-exported, printed: [every file with its size, 'review: proposal-queue/10-inside.d2:3
+                comment', 'review: proposal-queue/10-inside.d2:7 local path']}]
+      - name: a diagram that does not render is still in the bundle, its source is what can be fixed
+        given: [{type: workspace/variant-loaded, variant: proposal-queue, render: {10-inside.d2: syntax error}}]
+        when: {type: meeting/export-bundle}
+        then: [{type: meeting/bundle-exported, files_include: [sources/proposal-queue/10-inside.d2],
+                warnings: ['proposal-queue/10-inside.d2: not rendered, the page leaves it out, the source is in the bundle']}]
+      - name: the README says which tool renders each format
+        given: [{type: workspace/variant-loaded, variant: proposal-queue, diagrams: [10-inside.d2, 20-flow.puml]}]
+        when: {type: meeting/export-bundle}
+        then: [{type: meeting/bundle-exported, readme_says: ['.d2 — D2 (d2)', '.puml — PlantUML (plantuml)']}]

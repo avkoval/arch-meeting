@@ -58,3 +58,9 @@ diagrams. Keep each diagram readable on a shared screen: at most ~20 boxes. Merm
 - When a variant contradicts the project's code (a component that does not exist, an integration the code does it
   differently), add a `gap` advice item with the file and line.
 - A decision that settles a whole variant is its status (people set it); record smaller decisions in `decisions`.
+- **A prepared baseline** (`as-is-prepared`, drawn before the call by `arch-meeting prepare`) is a baseline like any
+  as-is variant: never edit it. When `as-is-live` is created, its `based_on` is the prepared baseline if there is one.
+- **Solo session** (the prompt says so): one person thinks aloud, there is no customer. Draw as they talk, as above.
+  A decision they state ("беру RabbitMQ", "лишаємо одну БД") is theirs: write it to `decisions` with
+  `decided_by: speaker` and its `sources`. Your own ideas stay plain decisions without `decided_by` (proposals). Ask
+  what is unclear as advice of kind `question`, one short question at a time, so the speaker can answer aloud.

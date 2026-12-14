@@ -38,6 +38,8 @@ import stage
 import mcp_inbox
 import meeting_types as mt
 import processes as px
+import language as lg
+import lanes as ln
 import project as pj
 import providers as pv
 from meeting_types import DomainError
@@ -197,7 +199,10 @@ def load(ws: Path) -> dict:
         "variants": variants, "advice": advice,
         "log": read_jsonl(ws / "log.jsonl")[-60:][::-1],
         "meeting_type": meeting_type, "type_label": mt.TYPES[meeting_type]["label"],
-        "sections": mt.board_sections(ws, meeting_type, roots, read_transcript(ws)), "board": board,
+        "sections": mt.board_sections(ws, meeting_type, roots, read_transcript(ws),
+                                      solo=bool(board.get("solo")) and meeting_type == "architecture"),
+        "board": board, "language": lg.language_of(board),
+        "solo": bool(board.get("solo")) and meeting_type == "architecture",
     }
 
 
@@ -302,6 +307,8 @@ def check(ws: Path) -> int:
         for i in sec["items"]:
             if sec["id"] in mt.AGREED and not i["sources"] and i.get("by") != "host":
                 print(f"WARN  sections/{sec['id']}.yaml: {i['id']} has no sources")
+            if i.get("decided_by") == "speaker" and not data["solo"]:
+                print(f"WARN  sections/{sec['id']}.yaml: {i['id']}: decided_by: speaker outside a solo meeting")
             if mt.SECTIONS.get(sec["id"], {}).get("evidence") and not i["evidence"]:
                 bad += 1
                 print(f"ERROR sections/{sec['id']}.yaml: {i['id']} needs evidence")
@@ -313,6 +320,7 @@ def check(ws: Path) -> int:
 
 env = Environment(loader=FileSystemLoader(UI / "templates"), autoescape=select_autoescape(["html"]))
 env.globals.update(
+    L=lg.labels("uk"),                   # the board's own interface; customer-visible pages pass their language's
     KIND_LABEL={"as-is": "AS-IS", "to-be": "TO-BE (ТЗ)", "proposal": "Пропозиція", "alternative": "Альтернатива"},
     STATUS_LABEL={"draft": "чернетка", "discussed": "обговорено", "preferred": "обрано", "rejected": "відхилено"},
     ADVICE_LABEL={"suggestion": "порада", "risk": "ризик", "question": "питання", "argument": "аргумент",
@@ -356,22 +364,23 @@ body.export { background: var(--bg); }
 """
 
 
-def _download_js(title: str, generated: str, variants: list[dict]) -> str:
+def _download_js(title: str, generated: str, variants: list[dict], L: dict | None = None) -> str:
     """The expression behind \"Завантажити зауваження\": every non-empty remark in one Markdown file."""
+    L = L or lg.labels("uk")
     slug = re.sub(r"[^\w-]+", "-", title.lower()).strip("-")[:60] or "architecture"
     adds = ""
     for v in variants:
         heading = json.dumps(f"{v['n']}. {v['title']}", ensure_ascii=False)
         adds += f"add({heading}, $r{v['n']}); "
     return ("(() => { const nl = String.fromCharCode(10); "
-            f"const head = [{json.dumps('# Зауваження: ' + title, ensure_ascii=False)}, '', "
-            f"{json.dumps(f'Документ «{title}», стан на {generated}.', ensure_ascii=False)}, '']; const parts = [...head]; "
-            "const add = (h, t) => t && t.trim() && parts.push('## ' + h, '', t.trim(), ''); "
-            f"{adds}add('Загальні зауваження', $rg); "
-            "if (parts.length == head.length) { alert('Зауважень ще немає'); return; } "
+            f"const head = [{json.dumps('# ' + L['remarks_heading'] + ': ' + title, ensure_ascii=False)}, '', "
+            f"{json.dumps(L['remarks_doc'].format(title=title, generated=generated), ensure_ascii=False)}, '']; "
+            "const parts = [...head]; const add = (h, t) => t && t.trim() && parts.push('## ' + h, '', t.trim(), ''); "
+            f"{adds}add({json.dumps(L['general_remarks'], ensure_ascii=False)}, $rg); "
+            f"if (parts.length == head.length) {{ alert({json.dumps(L['no_remarks'], ensure_ascii=False)}); return; }} "
             "const a = document.createElement('a'); "
             "a.href = URL.createObjectURL(new Blob([parts.join(nl)], {type: 'text/markdown;charset=utf-8'})); "
-            f"a.download = {json.dumps('зауваження-' + slug + '.md', ensure_ascii=False)}; a.click(); }})()")
+            f"a.download = {json.dumps(L['remarks_file'] + '-' + slug + '.md', ensure_ascii=False)}; a.click(); }})()")
 
 
 def export_html(ws: Path, only: list[str] | None = None, skip: list[str] | None = None,
@@ -383,9 +392,7 @@ def export_html(ws: Path, only: list[str] | None = None, skip: list[str] | None 
     warnings = []
     board = read_yaml(ws / "board.yaml", {})
     board = board if isinstance(board, dict) else {}
-    chosen = [v for v in data["variants"]
-              if (not only or v["id"] in only) and v["id"] not in (skip or [])
-              and (include_rejected or v["status"] != "rejected" or (only and v["id"] in only))]
+    chosen = _chosen(data["variants"], only, skip, include_rejected)
     for n, v in enumerate(chosen, 1):
         v["n"] = n
         kept = []
@@ -404,18 +411,124 @@ def export_html(ws: Path, only: list[str] | None = None, skip: list[str] | None 
         items = [i for i in sec["items"] if i["status"] != "dropped"]
         if items:
             sections.append({**sec, "items": items})
+    L = lg.labels(data["language"])
+    sections = lg.relabel(sections, data["language"])
     generated = datetime.datetime.now().strftime("%d.%m.%Y %H:%M")
     title = str(board.get("export_title") or data["title"])
     page = env.get_template("export.html").render(
         title=title, subtitle=board.get("export_subtitle", data["subtitle"]), intro=str(board.get("export_intro") or "").strip(),
         variants=chosen, ids={v["id"] for v in chosen}, titles={v["id"]: v["title"] for v in chosen},
         sections=sections, type_label=data["type_label"], meeting_type=data["meeting_type"],
-        generated=generated, sources=sources,
+        generated=generated, sources=sources, L=L,
         css=(UI / "static" / "app.css").read_text(encoding="utf-8"), export_css=EXPORT_CSS,
         datastar=(UI / "static" / "datastar.js").read_text(encoding="utf-8"),
         store_key="am-remarks:" + hashlib.sha256((title + generated).encode()).hexdigest()[:12],
-        download_js=_download_js(title, generated, chosen))
+        download_js=_download_js(title, generated, chosen, L))
     return page, warnings
+
+
+# --- export-source-bundle (review language-solo-prepare-bundle D9, D10) ----------------------------------------------
+
+INCLUDE = {".puml": re.compile(r"^\s*!include(?:sub|_many|_once)?\s+([^\s<>!]+)", re.M),
+           ".plantuml": re.compile(r"^\s*!include(?:sub|_many|_once)?\s+([^\s<>!]+)", re.M),
+           ".pu": re.compile(r"^\s*!include(?:sub|_many|_once)?\s+([^\s<>!]+)", re.M),
+           ".d2": re.compile(r"(?:\.\.\.|:\s*)@([\w./~-]+)")}
+COMMENT = {".d2": ("#",), ".puml": ("'", "/'"), ".plantuml": ("'", "/'"), ".pu": ("'", "/'"),
+           ".dot": ("//", "#", "/*"), ".gv": ("//", "#", "/*"), ".mmd": ("%%",), ".mermaid": ("%%",)}
+LOCAL_PATH = re.compile(r"(/home/|/Users/|~/|[A-Z]:\\)")
+HEADER_LINE = re.compile(r"^\s*(?:#|'|//|%%)\s*(title|level|system|kind)\s*:", re.I)
+
+
+def _includes(path: Path) -> list[str]:
+    rx = INCLUDE.get(path.suffix)
+    if not rx:
+        return []
+    text = path.read_text(encoding="utf-8", errors="replace")
+    out = []
+    for m in rx.finditer(text):
+        target = m.group(1).split("!")[0]
+        if path.suffix == ".d2" and not target.endswith(".d2"):
+            target += ".d2"
+        out.append(target)
+    return out
+
+
+def _review_lines(rel: str, path: Path) -> list[str]:
+    """Lines the host should look at before sending: comments and local paths (never changed, only named)."""
+    marks = COMMENT.get(path.suffix, ())
+    out = []
+    for n, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+        if HEADER_LINE.match(line):
+            continue
+        if LOCAL_PATH.search(line):
+            out.append(f"review: {rel}:{n} local path")
+        elif marks and line.lstrip().startswith(marks):
+            out.append(f"review: {rel}:{n} comment")
+    return out
+
+
+def export_bundle(ws: Path, out: Path, only: list[str] | None = None, skip: list[str] | None = None,
+                  include_rejected: bool = False) -> dict:
+    """`arch-meeting export WS --bundle`: a ZIP with the export page, the diagram sources of the exported variants,
+    the workspace files they include and a README; variant.yaml, advice, transcript and logs stay out."""
+    import zipfile
+    page, warnings = export_html(ws, only, skip, include_rejected)
+    data = load(ws)
+    render_all(data, ws)
+    chosen = _chosen(data["variants"], only, skip, include_rejected)
+    base = ws / "variants"
+    files: dict[str, Path] = {}
+    review: list[str] = []
+    formats: set[str] = set()
+
+    def add(path: Path, owner: str):
+        rel = path.resolve().relative_to(base.resolve()).as_posix()
+        if rel in files:
+            return
+        files[rel] = path
+        review.extend(_review_lines(rel, path))
+        for target in _includes(path):
+            inc = Path(target).expanduser() if target.startswith("~") else path.parent / target
+            try:
+                inc.resolve().relative_to(base.resolve())
+            except ValueError:
+                warnings.append(f"{owner} includes {target} from outside the workspace: not in the bundle")
+                continue
+            if inc.is_file():
+                add(inc, owner)
+            else:
+                warnings.append(f"{owner} includes {target}, which is missing")
+
+    for v in chosen:
+        for d in v["diagrams"]:
+            owner = f"{v['id']}/{d['file']}"
+            add(Path(d["path"]), owner)
+            formats.add(Path(d["file"]).suffix)
+            if not d["ok"]:
+                warnings.append(f"{owner}: not rendered, the page leaves it out, the source is in the bundle")
+    L = lg.labels(data["language"])
+    readme = [L["bundle_readme"], "", L["bundle_tools"]]
+    for spec in diagrams.FORMATS.values():
+        hit = [e for e in spec["ext"] if e in formats]
+        if hit:
+            readme.append(f"  {', '.join(hit)} — {spec['name']} ({', '.join(spec['tools'])})")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("index.html", page)
+        z.writestr("README.txt", "\n".join(readme) + "\n")
+        for rel, path in sorted(files.items()):
+            z.write(path, f"sources/{rel}")
+    listing = [("index.html", len(page.encode())), ("README.txt", len("\n".join(readme)) + 1)] + \
+        [(f"sources/{rel}", path.stat().st_size) for rel, path in sorted(files.items())]
+    return {"type": "meeting/bundle-exported", "file": str(out), "files": listing,
+            "variants": [v["id"] for v in chosen], "warnings": warnings, "review": review, "readme": readme}
+
+
+def _chosen(variants: list[dict], only: list[str] | None, skip: list[str] | None, include_rejected: bool) -> list[dict]:
+    """The variants an export takes: --only, --skip and rejected ones only with --include-rejected (or named)."""
+    return [v for v in variants
+            if (not only or v["id"] in only) and v["id"] not in (skip or [])
+            and (include_rejected or v["status"] != "rejected" or (only and v["id"] in only))]
 
 
 def confirmed_decisions(sections: list[dict]) -> dict:
@@ -443,7 +556,7 @@ def export_confirmed(ws: Path) -> str:
     board = data["board"]
     return env.get_template("confirmed.html").render(
         title=str(board.get("export_title") or data["title"]), summary=confirmed_decisions(data["sections"]),
-        generated=datetime.datetime.now().strftime("%d.%m.%Y %H:%M"),
+        generated=datetime.datetime.now().strftime("%d.%m.%Y %H:%M"), L=lg.labels(data["language"]),
         css=(UI / "static" / "app.css").read_text(encoding="utf-8"))
 
 
@@ -498,10 +611,17 @@ class Agent:
 
     CHUNK = 60                 # at most this many transcript lines per run; older ones go first
 
+    LANE_KEYS = ("session", "sessions", "handled", "index_sent", "runs", "processed_until", "run_now")
+
     def __init__(self, ws: Path, model: str | None, sources: list[Path], on_change, enabled: bool | None = None,
-                 project: Path | None = None, settings: dict | None = None, runner: bool = True):
+                 project: Path | None = None, settings: dict | None = None, runner: bool = True,
+                 lane: str | None = None):
         self.ws, self.model, self.sources, self.on_change, self.runner = ws, model, sources, on_change, runner
         self.project, self.settings = project, settings or {}
+        self.lane = lane                     # None: the one runner; draw | think: a lane (review lanes-provider D6)
+        self.cwd = ln.copy_dir(ws, lane) if lane else ws
+        self.effort, self.deadline, self.next_chunk, self.over_deadline = None, None, None, 0
+        self.lanes_mode = "one"
         st = read_yaml(state_dir(ws) / "agent.yaml", {})
         st = st if isinstance(st, dict) else {}
         self.index_pending = None
@@ -510,7 +630,7 @@ class Agent:
         if "quiet" not in st and "batch" not in st:
             self.type_pace(self.meeting_type())
         self.refresh(st)
-        if "processed_until" not in st:     # a workspace from before the inbox files: lines heard so far are old
+        if "processed_until" not in st and not lane:   # a workspace from before the inbox files: lines heard are old
             self.processed = len(read_transcript(ws))
             self.save("processed_until")
         if enabled is not None:
@@ -530,33 +650,41 @@ class Agent:
         self.reviewing: set[str] = set()     # second opinions under way in this process
         self.prompt_index_kb = None          # the size of the project index the last prompt carried in full
         threading.Thread(target=self._loop, daemon=True).start()
-        threading.Thread(target=self._review_loop, daemon=True).start()
+        if not lane:                         # second opinions belong to the main runner
+            threading.Thread(target=self._review_loop, daemon=True).start()
 
     def refresh(self, st: dict | None = None) -> None:
         """The shared state as agent.yaml has it now: the board and the agent process both change it."""
         if st is None:
             st = read_yaml(state_dir(self.ws) / "agent.yaml", {})
             st = st if isinstance(st, dict) else {}
+        lanes = st.get("lanes") if isinstance(st.get("lanes"), dict) else {}
+        self.lanes_mode = lanes.get("mode", "one")
+        src = (lanes.get(self.lane) or {}) if self.lane else st      # a lane keeps its own session and cursor
         provider = st.get("provider") or pv.project_default(self.settings)
         if getattr(self, "provider", provider) != provider:
             self.contexts[self.provider] = getattr(self, "context", 0)
             self.context = self.contexts.get(provider, 0)
         self.provider = provider              # chosen by the host, never by the runner (review lanes-provider D1)
-        self.sessions = dict(st.get("sessions") or {})
-        if not self.sessions and st.get("session"):    # agent.yaml from before providers: a Claude session
-            self.sessions = {"claude": st["session"]}
+        self.sessions = dict(src.get("sessions") or {})
+        if not self.sessions and src.get("session"):    # agent.yaml from before providers: a Claude session
+            self.sessions = {"claude": src["session"]}
         self.session = self.sessions.get(self.provider)
-        self.handled = dict(st.get("handled") or {})   # per provider: processed_until after its last good run
-        self.index_sent = st.get("index_sent")     # mtime of the index the current session has seen
+        self.handled = dict(src.get("handled") or {})   # per provider: processed_until after its last good run
+        self.index_sent = src.get("index_sent")     # mtime of the index the current session has seen
         self.done: set[str] = set(st.get("done") or [])
         self.pace_by_host = bool(st.get("pace_by_host"))
         if "quiet" in st or "batch" in st:
             self.set_pace(st.get("quiet", self.quiet), st.get("batch", self.batch))
-        self.run_no = int(st.get("runs") or 0)
-        self.processed = int(st.get("processed_until") or 0)
+        self.run_no = int(src.get("runs") or 0)
+        self.processed = int(src.get("processed_until") or 0)
         self.enabled = not st.get("paused", False)
         self.auto = st.get("auto", True)           # transcript lines start runs by themselves
-        self.run_now = bool(st.get("run_now"))
+        self.run_now = bool(src.get("run_now")) or (self.lane == "draw" and bool(st.get("run_now")))
+        if self.lane:                              # the lane's model, effort, pace and deadline (set-agent-lanes)
+            self.model = src.get("model")
+            self.effort, self.deadline = src.get("effort"), src.get("deadline_s")
+            self.quiet, self.batch = int(src.get("quiet") or self.quiet), int(src.get("batch") or self.batch)
         self.context_limit_k = st.get("context_limit_k")   # the host's slider for this meeting (review 2026-12-14 D5)
 
     def save(self, *keys: str) -> None:
@@ -576,7 +704,17 @@ class Agent:
                 keys |= {"sessions"}
             if "processed_until" in keys:
                 keys |= {"handled"}
-            st.update({k: values[k] for k in keys})
+            if "done" in keys:                  # requests handled by anyone: the set only grows
+                values["done"] = sorted(set(st.get("done") or []) | self.done)
+            for k in keys:
+                if self.lane and k in self.LANE_KEYS:
+                    st.setdefault("lanes", {}).setdefault(self.lane, {})[k] = values[k]
+                elif self.lane and k in ("quiet", "batch", "pace_by_host"):
+                    continue                    # a lane's pace is its own, set with the lanes
+                else:
+                    st[k] = values[k]
+            if self.lane == "draw" and "run_now" in keys and not self.run_now:
+                st["run_now"] = False           # the host's «Обробити розмову зараз» is taken by the draw lane
             path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
 
     def meeting_type(self) -> str:
@@ -606,7 +744,8 @@ class Agent:
     def pending(self) -> list[dict]:
         taken = self.attached["requests"] if self.attached else set()
         return [r for r in read_jsonl(self.ws / "requests.jsonl") if r.get("id") not in self.done
-                and r.get("id") not in taken and r.get("kind") != "review"]
+                and r.get("id") not in taken and r.get("kind") != "review"
+                and (not self.lane or (r.get("lane") == "think") == (self.lane == "think"))]
 
     def reviews(self) -> list[dict]:
         """Second opinions asked and not finished (review/asked in requests.jsonl)."""
@@ -639,6 +778,8 @@ class Agent:
 
     def _due(self) -> bool:
         if not self.enabled or self.running or self.attached or self.marker().exists():
+            return False
+        if (self.lanes_mode == "two") != bool(self.lane):
             return False
         if time.time() < self.retry_at and not self.run_now:      # after a failed run, unless the host asks now
             return False
@@ -819,7 +960,18 @@ class Agent:
                              f"{', '.join(d['file'] for d in v['diagrams']) or 'none'}" for v in data["variants"])
         sections = "\n".join(f"- sections/{sec['id']}.yaml ({sec['title']}): {len(sec['items'])} items"
                              for sec in data["sections"])
-        parts = [f"Time: {now()}", f"Workspace (your cwd): {self.ws}",
+        extra = [lg.prompt_line(data["language"])]
+        if data["solo"]:
+            extra.append("Solo session: one person thinking aloud (Me); decisions they state are theirs — write "
+                         "decided_by: speaker on such a decision item; ask clarifying questions as advice of kind "
+                         "question")
+        if self.lane == "draw":
+            extra.append("Lane: you draw: as-is-live and section items; advice and new variants are the other "
+                         "lane's. Be quick: your run has a deadline of " f"{self.deadline or 30} s.")
+        elif self.lane == "think":
+            extra.append("Lane: you think: advice, gaps and new proposal variants; do not redraw as-is-live and do "
+                         "not write section items — the draw lane does that.")
+        parts = [f"Time: {now()}", f"Workspace (your cwd): {self.cwd}", *filter(None, extra),
                  f"Meeting type: {data['meeting_type']} ({data['type_label']}) — follow agents/{data['meeting_type']}.md "
                  "in your instructions",
                  f"Source material (read-only): {', '.join(map(str, self.sources)) or 'none'}",
@@ -890,6 +1042,8 @@ class Agent:
         return text
 
     def model_name(self) -> str:
+        if self.lane:
+            return self.model or ("codex default" if self.provider == "codex" else "default")
         if self.provider == "codex":
             return (self.settings.get("agent") or {}).get("codex_model") or "codex default"
         return self.model or "default"
@@ -899,8 +1053,8 @@ class Agent:
             exe = shutil.which("codex")
             if not exe:
                 raise RuntimeError("Codex (codex) not found")
-            return pv.codex_command(exe, self.instructions(), (self.settings.get("agent") or {}).get("codex_model"),
-                                    self.session)
+            model = self.model if self.lane else (self.settings.get("agent") or {}).get("codex_model")
+            return pv.codex_command(exe, self.instructions(), model, self.session, effort=self.effort)
         exe = shutil.which("claude")
         if not exe:
             raise RuntimeError("Claude Code (claude) not found")
@@ -928,8 +1082,10 @@ class Agent:
         if self.session and self.context >= self.max_context():   # past a limit lowered on the panel: not resumed
             self.session, self.index_sent, self.context = None, None, 0
             self.save("session", "index_sent")
-        requests, lines, start = self.pending(), self.lines[:self.CHUNK], self.processed
+        chunk = min(self.CHUNK, self.next_chunk or self.CHUNK)      # halved after a late draw run (D10)
+        requests, lines, start = self.pending(), self.lines[:chunk], self.processed
         resumed, prov = bool(self.session), self.provider
+        base = ln.sync(self.ws, self.lane) if self.lane else None   # the lane's copy, as the workspace is now
         self.running, self.error, self.started, self.started_at = True, None, now(), time.time()
         self.run_no += 1
         if self.run_now:
@@ -941,15 +1097,17 @@ class Agent:
         self.on_change()
         prompt = self._prompt(requests, lines)
         (state_dir(self.ws) / "last-prompt.txt").write_text(prompt, encoding="utf-8")
-        self.proc = subprocess.Popen(self._command(), cwd=self.ws, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(self._command(), cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True)
+        limit = (self.deadline or 30) if self.lane == "draw" else 900
+        late = False
         try:
-            out, err = self.proc.communicate(prompt, timeout=900)
+            out, err = self.proc.communicate(prompt, timeout=limit)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(self.proc.pid, signal.SIGKILL)
             out, err = self.proc.communicate()
-            err = "timeout after 900 s"
+            err, late = f"timeout after {limit} s", self.lane == "draw"
         code = self.proc.returncode
         (state_dir(self.ws) / "last-run.json").write_text(out or err or "", encoding="utf-8")
         result, self.fresh, self.rolled, too_large, res = None, False, False, None, None
@@ -980,12 +1138,35 @@ class Agent:
                     self.session = None          # a stale session: the next run starts fresh
             if code != 0 and not self.error:
                 self.error = f"exit code {code}: {(err or '').strip()[-300:]}"
+        if late:                             # the draw lane's deadline: its edits are dropped, its batch halved
+            self.error = f"не вклалась у {limit} с"
+            self.next_chunk = max(1, len(lines) // 2)
+            self.over_deadline += 1
+            append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                         f"Швидка лінія не вклалась у {limit} с; правки відкинуто, рядки чекають"})
+        conflict = False
+        if self.lane:                        # one writer moves the run's edits into the workspace (D7)
+            if self.error:
+                ln.discard(self.ws, self.lane, f"{ln.PREFIX[self.lane]}-{self.run_no}")
+            else:
+                events = ln.publish(self.ws, self.lane, f"{ln.PREFIX[self.lane]}-{self.run_no}", base)
+                conflict = any(e["type"] == "lane/edits-conflicted" for e in events)
+                for e in events:
+                    if e["type"] != "lane/edits-published":
+                        append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                                     f"{ln.NAMES[self.lane]}: " + (
+                                         f"файли змінено, поки працював запуск ({', '.join(e['files'])}); правки не "
+                                         "внесено, запуск повториться" if e["type"] == "lane/edits-conflicted" else
+                                         f"не своя частина дошки, не внесено: {', '.join(e['files'])}")})
+                if not conflict:
+                    self.next_chunk = None
         self._record_run(res, code, prov)
+        self.last_seconds = round(time.time() - self.started_at)
         if self.error and not self.fresh:
             self._backoff()
         else:
             self.fails, self.retry_at = 0, 0.0
-        if not self.error:                   # a failed run leaves its requests and lines in the inbox
+        if not self.error and not conflict:  # a failed run leaves its requests and lines in the inbox
             self.done.update(r["id"] for r in requests)
             self.processed = start + len(lines)
             self.handled[prov] = self.processed
@@ -1006,6 +1187,9 @@ class Agent:
             self.run_no = runs
             self.processed = max(self.processed, processed)
             self.save("session", "done", "runs", "index_sent", "processed_until")
+            if conflict:                     # nothing was published: the same items again, at once, on a fresh copy
+                self.run_now = True
+                self.save("run_now")
         self.last = now()
         self.running = False
         append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "agent", "error": bool(self.error),
@@ -1090,7 +1274,8 @@ class Agent:
                 previous = line["session_cost_usd"]
             if session and line.get("session") == session and line.get("session_tokens"):
                 previous_tokens = line["session_tokens"]
-        row = {"run": self.run_no, "at": now(), "seconds": round(time.time() - getattr(self, "started_at", time.time())),
+        row = {"run": f"{ln.PREFIX[self.lane]}-{self.run_no}" if self.lane else self.run_no, "at": now(),
+               "seconds": round(time.time() - getattr(self, "started_at", time.time())), "lane": self.lane,
                "provider": provider, "session": session, "context": context_tokens(res) if res else None,
                "session_cost_usd": total, "cost_usd": px.run_cost(total, previous),
                "error": (self.error or "")[:200] or None}
@@ -1102,6 +1287,8 @@ class Agent:
         """agent.status.json: what the board shows about the agent process."""
         return {"state": "running" if self.running else "waiting", "run": self.run_no, "started": self.started,
                 "last": self.last, "error": self.error, "context": self.context, "session": bool(self.session),
+                "model": self.model_name(), "processed_until": self.processed, "running": self.running,
+                "seconds": getattr(self, "last_seconds", None), "over_deadline": self.over_deadline,
                 "fails": self.fails, "next_try_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.retry_at))
                 if self.fails and self.retry_at else None, "pid": os.getpid()}
 
@@ -1368,10 +1555,144 @@ def ask_review(ws: Path, variant: str, client: str | None = None, settings: dict
     return events
 
 
+def set_lanes(ws: Path, mode: str, client: str | None = None, settings: dict | None = None,
+              deadline_s=None) -> list[dict]:
+    """set-agent-lanes: one lane (the runner as before) or two (draw and think), kept in agent.yaml; back to one, the
+    runner continues from the draw lane's cursor (review lanes-provider D6, D11)."""
+    path = state_dir(ws) / "agent.yaml"
+    with state_lock(ws):
+        st = read_yaml(path, {})
+        st = st if isinstance(st, dict) else {}
+        lanes = st.get("lanes") if isinstance(st.get("lanes"), dict) else {}
+        state = {"mode": lanes.get("mode", "one"), "provider": st.get("provider") or pv.project_default(settings),
+                 "settings": settings, "processed_until": int(st.get("processed_until") or 0)}
+        for lane in ln.LANES:
+            if (lanes.get(lane) or {}).get("processed_until") is not None:
+                state[f"{lane}_until"] = int(lanes[lane]["processed_until"])
+        events = ln.decide_set_lanes(state, {"lanes": mode, "client": client, "deadline_s": deadline_s})
+        for e in events:
+            if e["lanes"] == "two":
+                fresh = state["mode"] != "two"
+                st["lanes"] = {"mode": "two", **{lane: {**({} if fresh else lanes.get(lane) or {}), **e[lane]}
+                                                 for lane in ln.LANES}}
+            else:
+                st["lanes"] = {**lanes, "mode": "one"}
+                st["processed_until"] = e["processed_until"]
+            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+    for e in events:
+        text = (f"дві лінії: малює {e['draw'].get('model') or 'default'} (до {e['draw']['deadline_s']} с), думає "
+                f"{e['think'].get('model') or 'default'}" if e["lanes"] == "two" else
+                "одна лінія" + (f"; не обдумано: {e['not_thought_over']}" if e.get("not_thought_over") else ""))
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text": text})
+    return events
+
+
+class LaneSet:
+    """The two lanes seen as one runner (grading waits for both lanes and the writer; review lanes-provider D12)."""
+
+    def __init__(self, ws: Path, sources: list[Path], on_change, settings: dict | None = None,
+                 project: Path | None = None, enabled: bool | None = True, runner: bool = True):
+        self.ws = ws
+        self.lanes = {lane: Agent(ws, None, sources, on_change, enabled=enabled, project=project, settings=settings,
+                                  runner=runner, lane=lane) for lane in ln.LANES}
+        self.wake = _Wake([a.wake for a in self.lanes.values()])
+
+    @property
+    def running(self) -> bool:
+        return any(a.running for a in self.lanes.values()) or ln.WRITER.locked()
+
+    @property
+    def lines(self) -> list[dict]:
+        return max((a.lines for a in self.lanes.values()), key=len)
+
+    def pending(self) -> list[dict]:
+        return [r for a in self.lanes.values() for r in a.pending()]
+
+    @property
+    def run_now(self) -> bool:
+        return any(a.run_now for a in self.lanes.values())
+
+    @run_now.setter
+    def run_now(self, value: bool) -> None:
+        for a in self.lanes.values():
+            a.run_now = value
+
+    def save(self, *keys: str) -> None:
+        for a in self.lanes.values():
+            a.save(*keys)
+
+    def stop(self) -> None:
+        for a in self.lanes.values():
+            a.stop()
+
+    def status(self) -> dict:
+        return {lane: a.status() for lane, a in self.lanes.items()}
+
+
+class _Wake:
+    def __init__(self, events):
+        self.events = events
+
+    def set(self):
+        for e in self.events:
+            e.set()
+
+
 def usage(ws: Path, agent: "Agent", status: dict) -> dict:
     """The private panel's session size and meeting cost (show-agent-usage)."""
     return px.usage_view(read_jsonl(state_dir(ws) / "runs.jsonl"), agent.run_no, int(status.get("context") or 0),
                          agent.limit_k(), bool(agent.session))
+
+
+def board_set(ws: Path, key: str, value) -> None:
+    """One top-level line of board.yaml, keeping the rest of the file as written."""
+    path = ws / "board.yaml"
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    line = f"{key}: {yaml.safe_dump(value, default_flow_style=True).strip().removesuffix('...').strip()}"
+    if re.search(rf"(?m)^{key}:.*$", text):
+        text = re.sub(rf"(?m)^{key}:.*$", line, text, count=1)
+    else:
+        text = (text.rstrip("\n") + "\n" if text.strip() else "") + line + "\n"
+    path.write_text(text, encoding="utf-8")
+
+
+def choose_language(ws: Path, language: str, client: str | None = None) -> list[dict]:
+    """choose-meeting-language: uk or en in board.yaml; from the next recording and the next agent run; nothing on
+    the board is translated (review language-solo-prepare-bundle D1)."""
+    board = read_yaml(ws / "board.yaml", {})
+    board = board if isinstance(board, dict) else {}
+    events = lg.decide_choose({"language": lg.language_of(board), "set": "language" in board},
+                              {"language": language, "client": client})
+    for e in events:
+        board_set(ws, "language", e["language"])
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text":
+                     f"мова зустрічі: {e['language']} (з наступного запису і запуску агента)"})
+    return events
+
+
+def set_solo(ws: Path, solo: bool, client: str | None = None) -> list[dict]:
+    """set-solo-mode: an architecture meeting with one person thinking aloud (review language-solo-prepare-bundle D5)."""
+    if client and client not in LOCAL:
+        raise DomainError("forbidden", "solo is set only from this computer")
+    board = read_yaml(ws / "board.yaml", {})
+    board = board if isinstance(board, dict) else {}
+    if solo and mt.meeting_type_of(board) != "architecture":
+        raise DomainError("invalid", "solo is an option of the architecture meeting")
+    if bool(board.get("solo")) == solo:
+        return []
+    board_set(ws, "solo", bool(solo))
+    append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people",
+                                    "text": "один, вголос: так" if solo else "один, вголос: ні"})
+    return [{"type": "meeting/solo-set", "solo": bool(solo), "sections": list(mt.TYPES["architecture"]["sections"])}]
+
+
+def recording_meta(folder: str | None) -> dict:
+    """The recording's own language and mode (voice-to-clip writes meta.json in its folder)."""
+    try:
+        meta = json.loads((Path(folder) / "meta.json").read_text(encoding="utf-8")) if folder else {}
+    except (OSError, json.JSONDecodeError):
+        meta = {}
+    return meta if isinstance(meta, dict) else {}
 
 
 def start_listening(ws: Path, mode: str, client: str | None = None) -> list[dict]:
@@ -1383,9 +1704,13 @@ def start_listening(ws: Path, mode: str, client: str | None = None) -> list[dict
              "recording": recording_folder() if present and not snap["alive"] else None,
              "folder": st.get("folder"), "cursor": st.get("cursor")}
     events = px.decide_listening_start(state, {"mode": mode, "client": client})
-    if mode == "record":
-        subprocess.Popen(["voice-to-clip", "--meeting"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True)
+    board = read_yaml(ws / "board.yaml", {})
+    board = board if isinstance(board, dict) else {}
+    lang, solo = lg.language_of(board), bool(board.get("solo"))
+    if mode == "record":                 # the meeting's language; solo records the microphone only (D2, D6)
+        cmd = ["voice-to-clip", "--listen" if solo else "--meeting", "--language", lang]
+        events[0]["started"] = " ".join(cmd)
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         for _ in range(15):
             time.sleep(1)
             if folder := recording_folder():
@@ -1393,9 +1718,21 @@ def start_listening(ws: Path, mode: str, client: str | None = None) -> list[dict
                 break
         else:
             raise DomainError("failed", "voice-to-clip did not start recording within 15 s")
+    else:                                # attaching follows the recording as it is
+        meta = recording_meta(events[0].get("recording"))
+        notes = []
+        if meta.get("language") and meta["language"] != lang:
+            events[0]["recording_language"] = meta["language"]
+            notes.append(f"запис ведеться мовою {meta['language']}, зустріч — {lang}; розпізнавання не змінюється")
+        if solo and meta.get("mode") == "meeting":
+            events[0]["channels"] = ["Me", "Them"]
+            notes.append("запис двоканальний: рядки Them лишаються Them")
+        events[0]["notes"] = notes
     rec = px.spawn(ws, "listen", ["listen", str(ws), "--run", "--mode", mode])
     events[0]["pid"] = rec["pid"]
     _log_events(ws, events)
+    for note in events[0].get("notes") or []:
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "listen", "text": note})
     return events
 
 
@@ -1423,20 +1760,34 @@ def run_agent_process(ws: Path, model: str | None, sources: list[Path], project:
     px.claim(ws, "agent", by=by)
     agent: Agent | None = None
 
+    lanes: dict = {}
+
     def changed():
         if agent:
-            px.write_status(ws, "agent", agent.status())
+            px.write_status(ws, "agent", {**agent.status(), **({"lanes": lanes["set"].status()} if lanes else {})})
 
     agent = Agent(ws, model, sources, changed, project=project, settings=settings, runner=False)
-    signal.signal(signal.SIGTERM, lambda *_: agent.stop())
-    signal.signal(signal.SIGINT, lambda *_: agent.stop())
+
+    def stop(*_):
+        agent.stop()
+        if lanes:
+            lanes["set"].stop()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
     changed()
     print(f"agent: pid {os.getpid()}, workspace {ws}, model {model or 'default'}", flush=True)
     agent.runner = True
     try:
         while not agent.stopping:
             time.sleep(0.5)
-        while agent.running:                 # the killed run logs itself as failed and leaves its items in the inbox
+            if agent.lanes_mode == "two" and not lanes:          # two lanes switched on (set-agent-lanes)
+                lanes["set"] = LaneSet(ws, sources, changed, settings, project, enabled=None)
+                changed()
+            elif agent.lanes_mode != "two" and lanes:
+                lanes.pop("set").stop()
+                changed()
+        while agent.running or (lanes and lanes["set"].running):  # killed runs log themselves as failed
             time.sleep(0.1)
     finally:
         px.paths(ws, "agent")["status"].unlink(missing_ok=True)
@@ -1515,7 +1866,11 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                                               waiting={"requests": a["pending"], "lines": a["heard"]},
                                               provider=agent.provider,
                                               offer=pv.LABELS[other] if pv.installed(other) else None)}
-        data["usage"] = usage(ws, agent, px.snapshot(ws, "agent").get("status") or {})
+        status = px.snapshot(ws, "agent").get("status") or {}
+        data["usage"] = usage(ws, agent, status)
+        data["lanes"] = {"mode": agent.lanes_mode,
+                         "rows": ln.lanes_view(status.get("lanes") or {}, len(read_transcript(ws)),
+                                               read_jsonl(ln.journal(ws))) if agent.lanes_mode == "two" else []}
         data["stage"] = {"view": stage.selected(ws), "revision": stage.latest(ws)[0], "error": stage_state["error"]}
         if startup["msg"] and data["agent"]["state"] in ("none", "died"):
             data["agent"]["error"] = startup["msg"]
@@ -1624,9 +1979,10 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
             return DatastarResponse(SSE.patch_signals({"flash": "Порожній запит"}))
         append_jsonl(ws / "requests.jsonl", {
             "id": uuid.uuid4().hex[:8], "at": now(), "tab": signals.get("tab"), "text": text,
-            "compare": [signals.get("left"), signals.get("right")] if signals.get("cmp") else None})
+            "compare": [signals.get("left"), signals.get("right")] if signals.get("cmp") else None,
+            **({"lane": "think"} if signals.get("think") else {})})     # «подумати»: the think lane (D9)
         bump()
-        return DatastarResponse(SSE.patch_signals({"ask": "", "flash": "Надіслано агенту"}))
+        return DatastarResponse(SSE.patch_signals({"ask": "", "think": False, "flash": "Надіслано агенту"}))
 
     async def review(request: Request):
         """ask-second-opinion: the panel's «Друга думка» about the open variant tab."""
@@ -1805,6 +2161,22 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                 await asyncio.to_thread(actions[what])
             except DomainError as exc:
                 msg = str(exc)
+        elif what in ("lanes-one", "lanes-two"):
+            try:
+                set_lanes(ws, what[6:], client, agent.settings)
+            except DomainError as exc:
+                msg = str(exc)
+            agent.refresh()
+        elif what in ("lang-uk", "lang-en"):
+            try:
+                choose_language(ws, what[5:], client)
+            except DomainError as exc:
+                msg = str(exc)
+        elif what in ("solo-on", "solo-off"):
+            try:
+                set_solo(ws, what == "solo-on", client)
+            except DomainError as exc:
+                msg = str(exc)
         elif what in ("provider-claude", "provider-codex"):
             try:
                 choose_provider(ws, what.split("-", 1)[1], client, "host", agent.settings)
@@ -1853,8 +2225,9 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
     def publish_stage() -> None:
         """publish-stage-revision: after an agent run or a host edit, once the files have settled and no run is
         writing, a checked copy of the public board goes to the stage (review 2026-12-14 provenance-stage D6)."""
-        if stage_state["seen"] == rev["n"] or px.read_status(ws, "agent").get("state") == "running":
-            return
+        st = px.read_status(ws, "agent")
+        if stage_state["seen"] == rev["n"] or (st.get("state") == "running" and not st.get("lanes")):
+            return                       # with two lanes only the writer changes the workspace, file by file (D12)
         touched = [p.stat().st_mtime for d in ("variants", "sections") if (ws / d).is_dir()
                    for p in (ws / d).rglob("*") if p.is_file()]
         if touched and time.time() - max(touched) < 1.0:
@@ -1879,13 +2252,15 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                 await asyncio.to_thread(publish_stage)
 
     def stage_fragment() -> str:
-        return env.get_template("stage_view.html").render(s=stage.stage_view(ws))
+        view = stage.stage_view(ws)
+        return env.get_template("stage_view.html").render(s=view, L=lg.labels(view.get("language") or "uk"))
 
     async def stage_page(request: Request):
         if not local(request):
             return Response(status_code=403)
+        data = load(ws)
         return HTMLResponse(env.get_template("stage.html").render(
-            body=stage_fragment(), title=load(ws)["title"],
+            body=stage_fragment(), title=data["title"], lang=data["language"],
             asset_rev=int(max(f.stat().st_mtime for f in (UI / "static").iterdir()))))
 
     async def stage_updates(request: Request):
@@ -2063,6 +2438,108 @@ def setup_command(args) -> int:
 
 # --- command line --------------------------------------------------------------------------------------------------
 
+# --- prepare-baseline (review language-solo-prepare-bundle D8) ------------------------------------------------------
+
+PREPARE_TIMEOUT = 900
+
+
+def _files(ws: Path) -> dict[str, bytes]:
+    """The workspace's own files (not .arch-meeting), to put back what a prepare run changed outside its folder."""
+    out = {}
+    for p in ws.rglob("*"):
+        rel = p.relative_to(ws)
+        if p.is_file() and rel.parts[0] != STATE:
+            out[str(rel)] = p.read_bytes()
+    return out
+
+
+def prepare_baseline(ws: Path, project: Path | None, settings: dict | None = None, model: str | None = None,
+                     command: list[str] | None = None) -> list[dict]:
+    """`arch-meeting prepare WS`: one run of the meeting's provider draws the AS-IS from the project index into a new
+    baseline variant; it may write only that folder. ``command`` replaces the CLI (tests)."""
+    index = project / pj.STATE / "index.md" if project else None
+    if not index or not index.is_file():
+        raise DomainError("not-found", "no project index (arch-meeting index PROJECT, then serve or init with --project)")
+    data = load(ws)
+    taken = {v["id"] for v in data["variants"]}
+    vid = "as-is-prepared"
+    n = 1
+    while vid in taken or (ws / "variants" / vid).exists():
+        n += 1
+        vid = f"as-is-prepared-{n}"
+    lang = data["language"]
+    title = (f"AS-IS — from documentation ({datetime.date.today().isoformat()})" if lang == "en"
+             else f"AS-IS — з документації ({datetime.date.today().isoformat()})")
+    agent = Agent(ws, model, [project], lambda: None, runner=False, project=project, settings=settings or {})
+    agent.stopping = True                 # a one-off run: no loop, no meeting session
+    agent.session = None
+    prompt = "\n\n".join(filter(None, [
+        f"Time: {now()}", f"Workspace (your cwd): {ws}", lg.prompt_line(lang),
+        f"Project (read-only): {project}", f"Project index ({index}):\n" + index.read_text(encoding="utf-8"),
+        f"Before the meeting, draw the system AS-IS from the index and the project's documents and code. Create ONLY "
+        f"the folder variants/{vid}/ with variant.yaml (id: {vid}, kind: as-is, status: draft, title: {title!r}, a "
+        "summary, and `sources` listing every document, file and ticket you used) and two D2 diagrams following the "
+        "C4 convention: 01-context.d2 (level: C1) and 02-containers.d2 (level: C2), each with title, level and system "
+        "header lines and a comment naming the source of every element. Draw only what the sources show; mark a "
+        "guess dashed with «?». Do not touch any other file. Run `arch-meeting check .`, then answer with one line."]))
+    before = _files(ws)
+    started = time.time()
+    cmd = command or agent._command()
+    try:
+        run = subprocess.run(cmd, cwd=ws, input=prompt, capture_output=True, text=True, timeout=PREPARE_TIMEOUT,
+                             start_new_session=True)
+        out, err = run.stdout, run.stderr
+    except subprocess.TimeoutExpired:
+        out, err = "", f"timeout after {PREPARE_TIMEOUT} s"
+    restored = []
+    after = _files(ws)
+    folder = f"variants/{vid}/"
+    for rel in sorted(set(before) | set(after)):
+        if rel.startswith(folder) or before.get(rel) == after.get(rel):
+            continue
+        if rel in before:
+            (ws / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ws / rel).write_bytes(before[rel])
+        else:
+            (ws / rel).unlink(missing_ok=True)
+        restored.append(rel)
+    data = load(ws)
+    render_all(data, ws)
+    v = next((v for v in data["variants"] if v["id"] == vid), None)
+    drawn = [d for d in (v or {}).get("diagrams", []) if d["ok"]]
+    seconds = round(time.time() - started)
+    if not drawn:
+        failed = [f"{vid}/{d['file']}: {d['error']}" for d in (v or {}).get("diagrams", []) if not d["ok"]]
+        error = "; ".join(failed) or (err or "").strip()[-300:] or "no diagram was drawn"
+        shutil.rmtree(ws / "variants" / vid, ignore_errors=True)
+        append_jsonl(ws / "log.jsonl", {"at": now(), "who": "runner", "error": True,
+                                        "text": f"Базову схему не підготовлено: {error}"})
+        return [{"type": "baseline/prepare-failed", "variant": vid, "error": error, "folder": "removed",
+                 "restored": restored}]
+    board = read_yaml(ws / "board.yaml", {})
+    order = list((board if isinstance(board, dict) else {}).get("order") or [])
+    if vid not in order:
+        board_set(ws, "order", [vid, *order])
+    meta = read_yaml(ws / "variants" / vid / "variant.yaml", {})
+    meta = meta if isinstance(meta, dict) else {}
+    with contextlib.suppress(json.JSONDecodeError, TypeError, ValueError):
+        res = agent._parse(agent.provider, out, err)
+        total = res.get("total_cost_usd")
+        append_jsonl(state_dir(ws) / "runs.jsonl", {
+            "run": "prepare", "at": now(), "seconds": seconds, "provider": agent.provider, "session": None,
+            "context": None, "session_cost_usd": None,
+            "cost_usd": round(float(total), 6) if isinstance(total, (int, float)) else None,
+            **({"tokens": res["tokens"]} if res.get("tokens") else {}), "error": None})
+    event = {"type": "baseline/prepared", "variant": vid, "kind": meta.get("kind"), "title": meta.get("title"),
+             "diagrams": [d["file"] for d in drawn], "levels": [d.get("level") for d in drawn if d.get("level")],
+             "sources": _list(meta, "sources"), "provider": agent.provider, "seconds": seconds,
+             "kept": sorted(i for i in taken if i.startswith("as-is-prepared")), "restored": restored}
+    append_jsonl(ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                 f"Підготовлено базову схему {vid}: діаграм {len(drawn)}, джерел {len(event['sources'])}"
+                 + (f"; повернуто змінені поза нею файли: {', '.join(restored)}" if restored else "")})
+    return [event]
+
+
 def init_workspace(ws: Path, meeting_type: str = mt.DEFAULT_TYPE) -> None:
     ws.mkdir(parents=True, exist_ok=True)
     if not (ws / "board.yaml").exists():
@@ -2111,6 +2588,11 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--source", type=Path, action="append", default=[])
     g.add_argument("--project", type=Path)
     g.add_argument("--by", default="cli", help=argparse.SUPPRESS)
+    pr = sub.add_parser("prepare", help="before the call: draw the AS-IS from the project index as a new baseline")
+    pr.add_argument("workspace", type=Path)
+    pr.add_argument("--model", help="the model (default: the meeting's, ARCH_MEETING_MODEL or sonnet)")
+    pr.add_argument("--source", type=Path, action="append", default=[], help=argparse.SUPPRESS)
+    pr.add_argument("--project", type=Path)
     li = sub.add_parser("listen", help="listening as its own process: attach to the recording, record, stop, status")
     li.add_argument("workspace", type=Path)
     act = li.add_mutually_exclusive_group(required=True)
@@ -2139,11 +2621,15 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--include-rejected", action="store_true", help="keep variants marked rejected")
     e.add_argument("--sources", action="store_true", help="list each variant's source documents (internal paths)")
     e.add_argument("--confirmed", action="store_true", help="only the confirmed decisions and action items")
+    e.add_argument("--bundle", action="store_true",
+                   help="a ZIP: the page plus the editable diagram sources; review the listed lines before sending")
     e.add_argument("--open", action="store_true")
     i = sub.add_parser("init", help="create an empty workspace")
     i.add_argument("workspace", type=Path)
     i.add_argument("--type", default=mt.DEFAULT_TYPE, choices=list(mt.TYPES), help="meeting type (default architecture)")
     i.add_argument("--project", type=Path, help="the project repository the meeting is about (has its settings)")
+    i.add_argument("--language", choices=lg.LANGUAGES, help="the meeting's language (default uk)")
+    i.add_argument("--solo", action="store_true", help="one person thinking aloud (architecture meetings only)")
     u = sub.add_parser("setup", help="draft or check .arch-meeting-settings.yaml of a project repository")
     u.add_argument("project", type=Path)
     u.add_argument("--agent", action="store_true", help="also ask a headless agent to fill what the scan could not")
@@ -2157,6 +2643,7 @@ def main(argv: list[str] | None = None) -> int:
     gr.add_argument("--recorded", action="store_true", help="release lines at their transcript times (latency)")
     gr.add_argument("--model", help="the model (default: sonnet for claude, Codex's configured model for codex)")
     gr.add_argument("--provider", choices=pv.PROVIDERS, default="claude", help="the agent to grade (default claude)")
+    gr.add_argument("--lanes", choices=["one", "two"], default="one", help="two: the draw and think lanes (a trial)")
     gr.add_argument("--max-cost", type=float, default=30.0, help="stop above this many dollars (default 30)")
     gr.add_argument("--max-tokens", type=float, default=20e6,
                     help="stop above this many tokens, for a provider that reports no cost (default 20M)")
@@ -2175,7 +2662,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             model = args.model or (os.environ.get("ARCH_MEETING_MODEL", "sonnet") if args.provider == "claude" else None)
             return grading.run(args.fixture, "recorded" if args.recorded else "accelerated", model,
-                               args.max_cost, args.out, args.provider, int(args.max_tokens))
+                               args.max_cost, args.out, args.provider, int(args.max_tokens), args.lanes)
         except DomainError as exc:
             print(f"arch-meeting grade: {exc}", file=sys.stderr)
             return 2
@@ -2216,7 +2703,14 @@ def main(argv: list[str] | None = None) -> int:
             text = (ws / "board.yaml").read_text(encoding="utf-8")
             if not re.search(r"(?m)^project:", text):
                 (ws / "board.yaml").write_text(text.rstrip("\n") + f"\nproject: {project}\n", encoding="utf-8")
-        print(f"{ws}  ({args.type})")
+        try:
+            if args.language:
+                choose_language(ws, args.language)
+            if args.solo:
+                set_solo(ws, True)
+        except DomainError as exc:
+            ap.error(str(exc))
+        print(f"{ws}  ({args.type}{', ' + args.language if args.language else ''}{', solo' if args.solo else ''})")
         return 0
     if not ws.is_dir():
         ap.error(f"{ws} is not a folder (arch-meeting init {ws})")
@@ -2224,6 +2718,18 @@ def main(argv: list[str] | None = None) -> int:
         return check(ws)
     if args.cmd == "export":
         split = lambda text: [x.strip() for x in text.split(",") if x.strip()]
+        if args.bundle:
+            name = f"{ws.name}-{datetime.date.today().isoformat()}.zip"
+            out = (args.output or ws.parent / name).expanduser().resolve()
+            b = export_bundle(ws, out, split(args.only) or None, split(args.skip), args.include_rejected)
+            for f, size in b["files"]:
+                print(f"  {f}  ({size} B)")
+            for w in b["warnings"]:
+                print(f"WARN  {w}", file=sys.stderr)
+            for r in b["review"]:
+                print(r)
+            print(f"{out}  — review the files above before sending")
+            return 0
         if args.confirmed:
             page, warnings = export_confirmed(ws), []
         else:
@@ -2256,6 +2762,14 @@ def main(argv: list[str] | None = None) -> int:
     sources = list(dict.fromkeys(sources)) or [ws.parent]
     if args.cmd == "agent":
         return agent_command(ws, args, sources, project, settings)
+    if args.cmd == "prepare":
+        try:
+            events = prepare_baseline(ws, project, settings, args.model or os.environ.get("ARCH_MEETING_MODEL", "sonnet"))
+        except DomainError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        _print_events(events)
+        return 0 if events[0]["type"] == "baseline/prepared" else 1
     import uvicorn
     if args.provider:
         try:

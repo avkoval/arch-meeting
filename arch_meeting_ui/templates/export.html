@@ -1,5 +1,5 @@
-{% from "_figure.html" import figure %}{% from "_section.html" import section_items %}<!doctype html>
-<html lang="uk">
+{% from "_figure.html" import figure with context %}{% from "_section.html" import section_items with context %}<!doctype html>
+<html lang="{{ L.lang }}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -21,37 +21,36 @@
     <strong>{{ title }}</strong>{% if subtitle %}<span class="muted"> · {{ subtitle }}</span>{% endif %}
   </div>
   <div class="tools">
-    <span class="muted small">Стан на {{ generated }}</span>
-    <button class="btn" data-on:click="{{ download_js }}" title="Один файл з усіма зауваженнями для надсилання">⇩ Завантажити зауваження</button>
-    <button class="btn ghost" data-on:click="window.print()">Друк / PDF</button>
-    <button class="btn ghost" title="Тема"
+    <span class="muted small">{{ L.state_at }} {{ generated }}</span>
+    <button class="btn" data-on:click="{{ download_js }}" title="{{ L.download_title }}">{{ L.download }}</button>
+    <button class="btn ghost" data-on:click="window.print()">{{ L.print }}</button>
+    <button class="btn ghost" title="{{ L.theme }}"
             data-on:click="document.documentElement.dataset.theme = document.documentElement.dataset.theme == 'dark' ? 'light' : 'dark'">◐</button>
   </div>
 </header>
 <div class="xlayout">
   <nav class="toc">
-    <h2>Зміст</h2>
+    <h2>{{ L.contents }}</h2>
     <ol>
       {% for v in variants %}
-      <li><a href="#{{ v.id }}"><span class="kind-{{ v.kind }}"><span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span></span> {{ v.title }}</a>
-        {% if v.status in ('preferred', 'rejected', 'discussed') %}<span class="xst st-{{ v.status }}">{{ STATUS_LABEL[v.status] }}</span>{% endif %}
+      <li><a href="#{{ v.id }}"><span class="kind-{{ v.kind }}"><span class="kind">{{ L.kinds.get(v.kind, v.kind) }}</span></span> {{ v.title }}</a>
+        {% if v.status in ('preferred', 'rejected', 'discussed') %}<span class="xst st-{{ v.status }}">{{ L.statuses[v.status] }}</span>{% endif %}
         <span class="muted small" data-show="$r{{ v.n }}">✎</span></li>
       {% endfor %}
       {% for sec in sections %}<li><a href="#sec-{{ sec.id }}">{{ sec.title }}</a> <span class="muted small">({{ sec['items']|length }})</span></li>{% endfor %}
-      <li><a href="#remarks">Загальні зауваження</a> <span class="muted small" data-show="$rg">✎</span></li>
+      <li><a href="#remarks">{{ L.general_remarks }}</a> <span class="muted small" data-show="$rg">✎</span></li>
     </ol>
-    {% if variants %}<p class="muted small">Клік на діаграмі відкриває її на весь екран: W — по ширині, H — по висоті, P — повністю,
-      2/3 — збільшення, стрілки — гортання, Esc — закрити.</p>{% endif %}
+    {% if variants %}<p class="muted small">{{ L.zoom_help }}</p>{% endif %}
   </nav>
   <main class="xmain">
     {% if intro %}<section class="summary xintro">{{ intro }}</section>{% endif %}
     {% if variants %}<table class="xcat">
-      <thead><tr><th>№</th><th>Варіант</th><th>Тип</th><th>Статус</th><th>Діаграм</th><th>Питань</th></tr></thead>
+      <thead><tr><th>{{ L.col_n }}</th><th>{{ L.col_variant }}</th><th>{{ L.col_kind }}</th><th>{{ L.col_status }}</th><th>{{ L.col_diagrams }}</th><th>{{ L.col_questions }}</th></tr></thead>
       <tbody>
       {% for v in variants %}
       <tr class="st-{{ v.status }}"><td>{{ v.n }}</td><td><a href="#{{ v.id }}">{{ v.title }}</a></td>
-        <td class="kind-{{ v.kind }}"><span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span></td>
-        <td>{{ STATUS_LABEL.get(v.status, v.status) }}</td><td>{{ v.diagrams|length }}</td><td>{{ v.questions|length }}</td></tr>
+        <td class="kind-{{ v.kind }}"><span class="kind">{{ L.kinds.get(v.kind, v.kind) }}</span></td>
+        <td>{{ L.statuses.get(v.status, v.status) }}</td><td>{{ v.diagrams|length }}</td><td>{{ v.questions|length }}</td></tr>
       {% endfor %}
       </tbody>
     </table>{% endif %}
@@ -59,24 +58,24 @@
     {% for v in variants %}
     <section id="{{ v.id }}" class="variant xvariant kind-{{ v.kind }} st-{{ v.status }}">
       <header class="vhead">
-        <h1><span class="xn">{{ v.n }}.</span> <span class="kind">{{ KIND_LABEL.get(v.kind, v.kind) }}</span> {{ v.title }}</h1>
-        <span class="xst st-{{ v.status }}">{{ STATUS_LABEL.get(v.status, v.status) }}</span>
+        <h1><span class="xn">{{ v.n }}.</span> <span class="kind">{{ L.kinds.get(v.kind, v.kind) }}</span> {{ v.title }}</h1>
+        <span class="xst st-{{ v.status }}">{{ L.statuses.get(v.status, v.status) }}</span>
       </header>
-      {% if v.based_on and v.based_on in ids %}<p class="muted">На основі: <a href="#{{ v.based_on }}">{{ titles[v.based_on] }}</a></p>{% endif %}
+      {% if v.based_on and v.based_on in ids %}<p class="muted">{{ L.based_on }} <a href="#{{ v.based_on }}">{{ titles[v.based_on] }}</a></p>{% endif %}
       {% if v.summary %}<div class="summary">{{ v.summary }}</div>{% endif %}
-      {% if v.changes %}<div class="box changes"><h3>Зміни відносно основи</h3><ul>{% for x in v.changes %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+      {% if v.changes %}<div class="box changes"><h3>{{ L.changes }}</h3><ul>{% for x in v.changes %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
       <div class="figs">
         {% for d in v.diagrams %}{{ figure(d, 'v' ~ v.n ~ 'd' ~ loop.index, d.uri, source=False) }}{% endfor %}
       </div>
       <div class="cols">
-        {% if v.pros %}<div class="box pros"><h3>Переваги</h3><ul>{% for x in v.pros %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
-        {% if v.cons %}<div class="box cons"><h3>Недоліки / ризики</h3><ul>{% for x in v.cons %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
-        {% if v.questions %}<div class="box qs"><h3>Питання до обговорення</h3><ol class="qnum">{% for x in v.questions %}<li><b>{{ v.n }}.{{ loop.index }}</b> {{ x }}</li>{% endfor %}</ol></div>{% endif %}
+        {% if v.pros %}<div class="box pros"><h3>{{ L.pros }}</h3><ul>{% for x in v.pros %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+        {% if v.cons %}<div class="box cons"><h3>{{ L.cons }}</h3><ul>{% for x in v.cons %}<li>{{ x }}</li>{% endfor %}</ul></div>{% endif %}
+        {% if v.questions %}<div class="box qs"><h3>{{ L.questions }}</h3><ol class="qnum">{% for x in v.questions %}<li><b>{{ v.n }}.{{ loop.index }}</b> {{ x }}</li>{% endfor %}</ol></div>{% endif %}
       </div>
-      {% if sources and v.sources %}<details class="sources"><summary>Джерела ({{ v.sources|length }})</summary><ul>{% for s in v.sources %}<li><code>{{ s }}</code></li>{% endfor %}</ul></details>{% endif %}
+      {% if sources and v.sources %}<details class="sources"><summary>{{ L.sources }} ({{ v.sources|length }})</summary><ul>{% for s in v.sources %}<li><code>{{ s }}</code></li>{% endfor %}</ul></details>{% endif %}
       <div class="remark">
-        <label for="r{{ v.n }}">Зауваження до варіанту {{ v.n }} <span class="muted small">(посилайтеся на питання за номером, напр. {{ v.n }}.1)</span></label>
-        <textarea id="r{{ v.n }}" rows="3" data-bind:r{{ v.n }} placeholder="Текст зауваження…"></textarea>
+        <label for="r{{ v.n }}">{{ L.remark_for }} {{ v.n }} <span class="muted small">({{ L.remark_hint }} {{ v.n }}.1)</span></label>
+        <textarea id="r{{ v.n }}" rows="3" data-bind:r{{ v.n }} placeholder="{{ L.remark_placeholder }}"></textarea>
       </div>
     </section>
     {% endfor %}
@@ -89,12 +88,11 @@
     {% endfor %}
 
     <section id="remarks" class="variant xvariant">
-      <h1>Загальні зауваження</h1>
+      <h1>{{ L.general_remarks }}</h1>
       <div class="remark">
-        <textarea rows="6" data-bind:rg placeholder="Зауваження, що стосуються кількох варіантів або документа загалом…"></textarea>
-        <p class="muted small">Зауваження зберігаються в цьому браузері. Кнопка «Завантажити зауваження» формує один файл з усіма
-          зауваженнями для надсилання.</p>
-        <button class="btn primary" data-on:click="{{ download_js }}">⇩ Завантажити зауваження</button>
+        <textarea rows="6" data-bind:rg placeholder="{{ L.general_placeholder }}"></textarea>
+        <p class="muted small">{{ L.remarks_note }}</p>
+        <button class="btn primary" data-on:click="{{ download_js }}">{{ L.download }}</button>
       </div>
     </section>
   </main>
