@@ -12,7 +12,9 @@ per the requirements, our proposal, and alternatives. Diagrams in PlantUML, D2, 
 [voice-to-clip](https://github.com/avkoval/voice-to-clip) and the typed requests. It proposes new variants as separate folders and writes advice for the
 discussion. Every change in the workspace appears on all open pages at once (Datastar SSE).
 
-Event model of the tool: `model/event-model.yaml` (browse with `em-browser model/event-model.yaml --open`).
+Event model of the tool: `model/event-model.yaml` (browse with `em-browser model/event-model.yaml --open`). The
+[justfile](justfile) wraps the common commands: `just review --open` starts the em-browser live reviewer on the first
+unfinished review, `just model`, `just model-check` and `just test`.
 
 ## Install
 
