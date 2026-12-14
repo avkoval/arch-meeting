@@ -140,6 +140,16 @@ def row_key(d: dict) -> str:
     return d.get("badge") or Path(d["file"]).stem
 
 
+def compare_pair(variants: list[dict]) -> tuple[str, str]:
+    """The pair Compare opens with: the to-be (else the first variant) and the first proposal that is not it, else the
+    next variant; never one variant with itself."""
+    ids = [v["id"] for v in variants] or [""]
+    left = next((v["id"] for v in variants if v["kind"] == "to-be"), ids[0])
+    right = next((v["id"] for v in variants if v["kind"] == "proposal" and v["id"] != left),
+                 next((i for i in ids if i != left), left))
+    return left, right
+
+
 def compare_rows(left: dict, right: dict) -> list[dict]:
     """Two variants side by side: diagrams of the same level and system (else of the same name) on one row."""
     keys = list(dict.fromkeys([row_key(d) for d in left["diagrams"]] + [row_key(d) for d in right["diagrams"]]))
@@ -1933,8 +1943,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
     async def page(request: Request):
         data = await view()
         ids = [v["id"] for v in data["variants"]] or [""]
-        tobe = next((v["id"] for v in data["variants"] if v["kind"] == "to-be"), ids[0])
-        prop = next((v["id"] for v in data["variants"] if v["kind"] == "proposal"), ids[min(1, len(ids) - 1)])
+        tobe, prop = compare_pair(data["variants"])
         asset_rev = int(max(f.stat().st_mtime for f in (UI / "static").iterdir()))
         first = ids[0] if data["variants"] else (data["sections"][0]["id"] if data["sections"] else "")
         return HTMLResponse(env.get_template("page.html").render(**data, first=first, left=tobe, right=prop,

@@ -448,3 +448,13 @@ def test_check_spellings():
     cp = {"must": [{"anywhere": True, "text": ["5 сервер", "п'ять сервер", "п’ять сервер"]}]}
     assert grading.check(b, cp) == []
     assert grading.check(board(), cp) == ['the board has no "5 сервер | п\'ять сервер | п’ять сервер"']
+
+
+@scenario("compare-variants", "one variant cannot be compared with itself")
+def test_compare_pair_differs():
+    v = lambda i, kind: {"id": i, "kind": kind}
+    assert arch_meeting.compare_pair([v("proposal-a", "proposal"), v("proposal-b", "proposal")]) == \
+        ("proposal-a", "proposal-b")
+    assert arch_meeting.compare_pair([v("as-is", "as-is"), v("to-be", "to-be"), v("p", "proposal")]) == ("to-be", "p")
+    assert arch_meeting.compare_pair([v("proposal-a", "proposal"), v("as-is", "as-is")]) == ("proposal-a", "as-is")
+    assert arch_meeting.compare_pair([v("only", "proposal")]) == ("only", "only")
