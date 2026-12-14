@@ -2882,6 +2882,13 @@ slices:
         when: {type: baseline/prepare, render: {as-is-prepared/01-context.d2: 'syntax error (line 4)'}}
         then: [{type: baseline/prepare-failed, error: 'as-is-prepared/01-context.d2: syntax error (line 4)',
                 folder: removed}]
+      - name: the terminal shows what the run is doing while it works, and the result at the end
+        given: [{type: index/built, project: ~/dev/acme-portal, size_kb: 8}]
+        when: {type: baseline/prepare, cli: 'arch-meeting prepare ~/meetings/acme-review'}
+        then: [{type: baseline/prepared, printed: ['prepare: as-is-prepared by claude (sonnet), project index 8 KB',
+                '  00:04 reads docs/architecture.md', '  00:21 writes variants/as-is-prepared/01-context.d2',
+                '  00:29 runs arch-meeting check .', '  00:45 still working…',
+                'done in 52 s: 2 diagrams, 9 sources, $0.33']}]
       - name: during the meeting the customer's corrections go to as-is-live, based on the prepared baseline
         given: [{type: baseline/prepared, variant: as-is-prepared}]
         when: {type: baseline/prepare, read: instructions}

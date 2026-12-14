@@ -2462,8 +2462,51 @@ def _files(ws: Path) -> dict[str, bytes]:
     return out
 
 
+def run_streaming(cmd: list[str], cwd: Path, prompt: str, timeout: float, on_line, heartbeat: float = 15,
+                  on_quiet=None) -> tuple[str, str, bool]:
+    """Run a CLI, passing each stdout line to ``on_line`` as it comes; ``on_quiet`` after ``heartbeat`` seconds
+    without one. Returns stdout, stderr and whether the deadline killed it."""
+    import queue
+    proc = subprocess.Popen(cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, start_new_session=True)
+    lines: queue.Queue = queue.Queue()
+    err: list[str] = []
+
+    def read():
+        for x in proc.stdout:
+            lines.put(x)
+        lines.put(None)                  # the end of the output
+
+    threading.Thread(target=read, daemon=True).start()
+    threading.Thread(target=lambda: err.extend(proc.stderr), daemon=True).start()
+    with contextlib.suppress(BrokenPipeError):
+        proc.stdin.write(prompt)
+        proc.stdin.close()
+    out, deadline, last = [], time.time() + timeout, time.time()
+    while True:
+        try:
+            line = lines.get(timeout=1)
+        except queue.Empty:              # nothing new this second
+            if time.time() > deadline:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                proc.wait()
+                return "".join(out), "".join(err), True
+            if on_quiet and time.time() - last > heartbeat:
+                on_quiet()
+                last = time.time()
+            continue
+        if line is None:
+            break
+        out.append(line)
+        on_line(line)
+        last = time.time()
+    proc.wait()
+    return "".join(out), "".join(err), False
+
+
 def prepare_baseline(ws: Path, project: Path | None, settings: dict | None = None, model: str | None = None,
-                     command: list[str] | None = None) -> list[dict]:
+                     command: list[str] | None = None, progress=None, heartbeat: float = 15) -> list[dict]:
     """`arch-meeting prepare WS`: one run of the meeting's provider draws the AS-IS from the project index into a new
     baseline variant; it may write only that folder. ``command`` replaces the CLI (tests)."""
     index = project / pj.STATE / "index.md" if project else None
@@ -2493,13 +2536,21 @@ def prepare_baseline(ws: Path, project: Path | None, settings: dict | None = Non
         "guess dashed with «?». Do not touch any other file. Run `arch-meeting check .`, then answer with one line."]))
     before = _files(ws)
     started = time.time()
-    cmd = command or agent._command()
-    try:
-        run = subprocess.run(cmd, cwd=ws, input=prompt, capture_output=True, text=True, timeout=PREPARE_TIMEOUT,
-                             start_new_session=True)
-        out, err = run.stdout, run.stderr
-    except subprocess.TimeoutExpired:
-        out, err = "", f"timeout after {PREPARE_TIMEOUT} s"
+    say = progress or (lambda text: None)
+    stamp = lambda: time.strftime("%M:%S", time.gmtime(time.time() - started))
+    say(f"prepare: {vid} by {agent.provider} ({agent.model_name()}), project index "
+        f"{round(index.stat().st_size / 1024)} KB")
+    cmd = pv.streaming(agent.provider, command or agent._command())
+
+    def on_line(line):
+        for what in pv.progress_line(agent.provider, line, str(ws), str(project)):
+            say(f"  {stamp()} {what}")
+
+    out, err, late = run_streaming(cmd, ws, prompt, PREPARE_TIMEOUT, on_line, heartbeat,
+                                   on_quiet=lambda: say(f"  {stamp()} still working…"))
+    out = pv.result_of(agent.provider, out)
+    if late:
+        err = f"timeout after {PREPARE_TIMEOUT} s"
     restored = []
     after = _files(ws)
     folder = f"variants/{vid}/"
@@ -2521,6 +2572,7 @@ def prepare_baseline(ws: Path, project: Path | None, settings: dict | None = Non
         failed = [f"{vid}/{d['file']}: {d['error']}" for d in (v or {}).get("diagrams", []) if not d["ok"]]
         error = "; ".join(failed) or (err or "").strip()[-300:] or "no diagram was drawn"
         shutil.rmtree(ws / "variants" / vid, ignore_errors=True)
+        say(f"failed after {seconds} s: {error}")
         append_jsonl(ws / "log.jsonl", {"at": now(), "who": "runner", "error": True,
                                         "text": f"Базову схему не підготовлено: {error}"})
         return [{"type": "baseline/prepare-failed", "variant": vid, "error": error, "folder": "removed",
@@ -2543,6 +2595,11 @@ def prepare_baseline(ws: Path, project: Path | None, settings: dict | None = Non
              "diagrams": [d["file"] for d in drawn], "levels": [d.get("level") for d in drawn if d.get("level")],
              "sources": _list(meta, "sources"), "provider": agent.provider, "seconds": seconds,
              "kept": sorted(i for i in taken if i.startswith("as-is-prepared")), "restored": restored}
+    cost = next((r.get("cost_usd") for r in reversed(read_jsonl(state_dir(ws) / "runs.jsonl"))
+                 if r.get("run") == "prepare"), None)
+    say(f"done in {seconds} s: {len(drawn)} diagrams, {len(event['sources'])} sources"
+        + (f", ${cost:.2f}" if isinstance(cost, (int, float)) else "")
+        + (f"; put back: {', '.join(restored)}" if restored else ""))
     append_jsonl(ws / "log.jsonl", {"at": now(), "who": "runner", "text":
                  f"Підготовлено базову схему {vid}: діаграм {len(drawn)}, джерел {len(event['sources'])}"
                  + (f"; повернуто змінені поза нею файли: {', '.join(restored)}" if restored else "")})
@@ -2773,7 +2830,8 @@ def main(argv: list[str] | None = None) -> int:
         return agent_command(ws, args, sources, project, settings)
     if args.cmd == "prepare":
         try:
-            events = prepare_baseline(ws, project, settings, args.model or os.environ.get("ARCH_MEETING_MODEL", "sonnet"))
+            events = prepare_baseline(ws, project, settings, args.model or os.environ.get("ARCH_MEETING_MODEL", "sonnet"),
+                                      progress=lambda text: print(text, flush=True))
         except DomainError as exc:
             print(str(exc), file=sys.stderr)
             return 1

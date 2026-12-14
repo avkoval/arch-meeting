@@ -216,3 +216,72 @@ def review_command(who: str, model: str | None) -> list[str]:
            "--disallowedTools", "Write", "Edit", "Bash", "NotebookEdit",
            "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}', "--no-session-persistence"]
     return cmd + (["--model", model] if model else [])
+
+
+# --- progress of a one-off run (prepare-baseline) --------------------------------------------------------------------
+
+VERBS = {"Read": "reads", "Write": "writes", "Edit": "edits", "Glob": "looks for", "Grep": "searches",
+         "Bash": "runs"}
+
+
+def streaming(provider: str, cmd: list[str]) -> list[str]:
+    """The same run, printing its events as they happen: Claude Code needs stream-json (and --verbose for it); Codex
+    already prints JSON lines with --json."""
+    if provider == "codex" or "--output-format" not in cmd:
+        return cmd
+    cmd = list(cmd)
+    cmd[cmd.index("--output-format") + 1] = "stream-json"
+    return cmd[:1] + ["--verbose"] + cmd[1:]
+
+
+def _short(text: str, ws: str | None = None, project: str | None = None) -> str:
+    """A path or a command as the host reads it: workspace paths relative, the project by its folder name, leading
+    `cd …&&` and `X=… ;` dropped."""
+    text = str(text).strip().splitlines()[0] if str(text).strip() else ""
+    text = re.sub(r"^(?:\s*(?:cd\s+(?:\"[^\"]*\"|'[^']*'|\S+)(?:\s+2>/dev/null)?\s*(?:&&|;)|[A-Za-z_]\w*=\S+\s*;?)\s*)+",
+                  "", text)
+    if ws:
+        text = text.replace(ws.rstrip("/") + "/", "").replace(ws.rstrip("/"), ".")
+    if project:
+        text = text.replace(project.rstrip("/"), Path(project).name)
+    return text if len(text) <= 90 else text[:87] + "…"
+
+
+def progress_line(provider: str, line: str, ws: str | None = None, project: str | None = None) -> list[str]:
+    """What one streamed event says about the work: the files read and written, the commands run."""
+    try:
+        ev = json.loads(line)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    out = []
+    if provider == "codex":
+        item = ev.get("item") or {}
+        if ev.get("type") == "item.started" and item.get("type") == "command_execution":
+            cmd = re.sub(r"^\S*(zsh|bash|sh) -l?c '(.*)'$", r"\2", str(item.get("command") or ""))
+            out.append(f"runs {_short(cmd, ws, project)}")
+        elif ev.get("type") == "item.completed" and item.get("type") == "file_change":
+            out += [f"writes {_short(c.get('path'), ws, project)}" for c in item.get("changes") or []]
+        return out
+    if ev.get("type") != "assistant":
+        return []
+    for block in (ev.get("message") or {}).get("content") or []:
+        if block.get("type") != "tool_use":
+            continue
+        name, args = block.get("name"), block.get("input") or {}
+        what = args.get("file_path") or args.get("command") or args.get("pattern") or args.get("path") or ""
+        out.append(f"{VERBS.get(name, name.lower() if name else 'uses')} {_short(what, ws, project)}".rstrip())
+    return out
+
+
+def result_of(provider: str, out: str) -> str:
+    """The streamed output reduced to what the runner parses: Claude Code's last `result` event."""
+    if provider == "codex":
+        return out
+    for line in reversed((out or "").splitlines()):
+        if '"type"' in line and '"result"' in line:
+            try:
+                if json.loads(line).get("type") == "result":
+                    return line
+            except json.JSONDecodeError:
+                continue
+    return out

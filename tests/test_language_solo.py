@@ -476,3 +476,48 @@ def test_stage_language_switch_is_not_news(ws):
     [e] = stage.publish(ws, arch_meeting.load(ws), {})
     assert e["changed"] == [] and stage.stage_view(ws)["caption"] is None
     assert stage.stage_view(ws)["section"]["items"][0]["label"] == "proposal"
+
+
+STREAM = [
+    {"type": "system", "subtype": "init"},
+    {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Read",
+                                                   "input": {"file_path": "{ws}/README.md"}}]}},
+    {"type": "assistant", "message": {"content": [{"type": "text", "text": "Малюю контекст"},
+                                                  {"type": "tool_use", "name": "Write",
+                                                   "input": {"file_path": "{ws}/variants/as-is-prepared/01-context.d2"}}]}},
+    {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash",
+                                                   "input": {"command": "arch-meeting check ."}}]}},
+]
+
+
+@scenario("prepare-baseline", "the terminal shows what the run is doing while it works, and the result at the end")
+def test_prepare_progress(indexed):
+    ws, project, settings = indexed
+    cmd = drawing()
+    events = "\n".join(json.dumps(e).replace("{ws}", str(ws)) for e in STREAM)
+    cmd[2] = cmd[2].replace("print(json.dumps({'type': 'result'",
+                            f"print({events!r}, flush=True); time.sleep(1.2)\nprint(json.dumps({{'type': 'result'")
+    cmd[2] = "import time\n" + cmd[2]
+    printed = []
+    [e] = arch_meeting.prepare_baseline(ws, project, settings, "sonnet", command=cmd, progress=printed.append,
+                                        heartbeat=1)
+    assert e["type"] == "baseline/prepared"
+    assert printed[0].startswith("prepare: as-is-prepared by claude (sonnet), project index ")
+    steps = [p.split(" ", 3)[-1] for p in printed[1:-1]]
+    assert steps[:3] == ["reads README.md", "writes variants/as-is-prepared/01-context.d2", "runs arch-meeting check ."]
+    assert "still working…" in steps
+    assert printed[-1].startswith("done in ") and "2 diagrams, 3 sources, $0.40" in printed[-1]
+
+
+@scenario("prepare-baseline", "the terminal shows what the run is doing while it works, and the result at the end")
+def test_streaming_flags_and_codex_progress():
+    import providers as pv
+    assert pv.streaming("claude", ["claude", "-p", "--output-format", "json"]) == \
+        ["claude", "--verbose", "-p", "--output-format", "stream-json"]
+    assert pv.streaming("codex", ["codex", "exec", "--json"]) == ["codex", "exec", "--json"]
+    run = json.dumps({"type": "item.started", "item": {"type": "command_execution",
+                                                        "command": "/usr/bin/zsh -lc 'arch-meeting check .'"}})
+    wrote = json.dumps({"type": "item.completed", "item": {"type": "file_change",
+                                                           "changes": [{"path": "/w/variants/x/01.d2", "kind": "add"}]}})
+    assert pv.progress_line("codex", run, "/w") == ["runs arch-meeting check ."]
+    assert pv.progress_line("codex", wrote, "/w") == ["writes variants/x/01.d2"]
