@@ -36,7 +36,7 @@ def test_type_at_init(ws):
     assert arch_meeting.main(["init", str(ws), "--type", "daily"]) == 0
     assert yaml.safe_load((ws / "board.yaml").read_text())["type"] == "daily"
     assert sorted(p.stem for p in (ws / "sections").glob("*.yaml")) == sorted(
-        ["people", "blockers", "tickets", "action-items"])
+        ["people", "blockers", "tickets", "decisions", "action-items"])
     assert not (ws / "variants").exists()
 
 
@@ -121,7 +121,7 @@ def test_unknown_section(ws):
     with pytest.raises(DomainError) as e:
         mt.append_item(ws, "daily", "variants", {"text": "x"})
     assert e.value.category == "not-found"
-    assert "people, blockers, tickets, action-items" in str(e.value)
+    assert "people, blockers, tickets, decisions, action-items" in str(e.value)
 
 
 @scenario("add-section-item", "an item without text is refused")

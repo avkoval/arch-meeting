@@ -2,7 +2,7 @@
 
 Sections: `people` (one item per participant: `person`, `done`, `next`, `blockers`), `blockers` (`person`, `ticket`),
 `tickets` (every ticket named: `ticket`, `said` — the state the person says, `tracker_state` — the state in the
-tracker), `action-items` (`owner`, `due`).
+tracker), `decisions` (what was agreed, in one sentence each), `action-items` (`owner`, `due`).
 
 - When a person finishes their update, write their `people` item: `text` is one line, the fields hold the details.
 - **Every ticket named** is looked up in the tracker (tools in the prompt) and written to `tickets` with both states.

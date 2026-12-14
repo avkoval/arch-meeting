@@ -494,6 +494,80 @@ def test_index_sent_once_per_session(project):
     assert agent.index_sent is None
 
 
+
+def headless(ws, reply: dict):
+    """An agent whose `claude -p` answers with ``reply``."""
+    import json
+    import sys
+    agent = arch_meeting.Agent(ws, "sonnet", [], lambda: None, enabled=True, runner=False)
+    agent._command = lambda: [sys.executable, "-c", f"import sys; sys.stdin.read(); print({json.dumps(reply)!r})"]
+    return agent
+
+
+@scenario("run-agent-batch", "a session whose context is full is dropped; the next run starts a new session")
+def test_context_full_drops_session(ws):
+    arch_meeting.init_workspace(ws, "feature")
+    arch_meeting.append_jsonl(ws / "requests.jsonl", {"id": "r-12", "text": "Що з експортом?"})
+    agent = headless(ws, {"type": "result", "is_error": True, "result": "Prompt is too long",
+                          "terminal_reason": "blocking_limit", "session_id": "full-1"})
+    agent.session = "full-1"
+    agent._run()
+    assert agent.error == "Prompt is too long" and agent.session is None and agent.index_sent is None
+    assert agent.pending() and agent._due()                        # the request waits; a new session at once
+    assert "нову сесію" in (ws / "log.jsonl").read_text(encoding="utf-8")
+
+
+def usage(tokens: int) -> dict:
+    return {"input_tokens": 4, "cache_read_input_tokens": tokens - 1004, "cache_creation_input_tokens": 1000,
+            "output_tokens": 0, "iterations": [{"input_tokens": 4, "cache_read_input_tokens": tokens - 1004,
+                                                "cache_creation_input_tokens": 1000, "output_tokens": 0}]}
+
+
+@scenario("run-agent-batch", "a session past the context limit is closed after its run, to keep each run cheap")
+def test_context_limit_closes_session(ws):
+    arch_meeting.init_workspace(ws, "feature")
+    arch_meeting.append_jsonl(ws / "requests.jsonl", {"id": "r-12", "text": "Що з експортом?"})
+    agent = headless(ws, {"type": "result", "is_error": False, "result": "ок", "session_id": "s-1",
+                          "usage": usage(120_000)})
+    agent.settings = {"agent": {"max_context_k": 200}}
+    agent._run()
+    assert agent.session == "s-1" and agent.context == 120_000 and agent.status()["context"] == 120_000
+    arch_meeting.append_jsonl(ws / "requests.jsonl", {"id": "r-13", "text": "А імпорт?"})
+    agent._command = headless(ws, {"type": "result", "is_error": False, "result": "ок", "session_id": "s-1",
+                                   "usage": usage(205_000)})._command
+    agent._run()
+    assert agent.error is None and agent.session is None and agent.context == 0 and not agent.pending()
+    assert "досяг ліміту 200 тис." in (ws / "log.jsonl").read_text(encoding="utf-8")
+    assert arch_meeting.context_tokens({"usage": usage(205_000)}) == 205_000
+    assert make_agent(ws).max_context() == 300_000                            # the default
+
+
+@scenario("run-agent-batch", "a new session for a meeting under way is told where the earlier part is")
+def test_new_session_mid_meeting(ws):
+    arch_meeting.init_workspace(ws, "feature")
+    agent = make_agent(ws)
+    assert "already under way" not in agent._prompt([], [])                  # the meeting has just begun
+    agent.processed = 240
+    assert "already under way" in agent._prompt([], []) and "first 240 lines" in agent._prompt([], [])
+    agent.session = "s-2"
+    assert "already under way" not in agent._prompt([], [])
+
+@scenario("run-agent-batch", "after a failed run the next try waits, longer after each failure in a row")
+def test_failed_run_backs_off(ws):
+    arch_meeting.init_workspace(ws, "feature")
+    arch_meeting.append_jsonl(ws / "requests.jsonl", {"id": "r-12", "text": "Що з експортом?"})
+    agent = headless(ws, {"type": "result", "is_error": True, "result": "API Error: 529", "session_id": "s-1"})
+    agent._run()
+    first = agent.retry_at - time.time()
+    assert agent.fails == 1 and 5 < first <= 10 and not agent._due()
+    agent._run()
+    assert agent.fails == 2 and agent.retry_at - time.time() > first
+    agent.run_now = True
+    assert agent._due()                                           # the host's "run now" does not wait
+    agent._command = headless(ws, {"type": "result", "is_error": False, "result": "ок", "session_id": "s-1"})._command
+    agent._run()
+    assert agent.fails == 0 and agent.retry_at == 0 and not agent.pending()
+
 # --- diagrams: local includes, PlantUML errors -----------------------------------------------------------------------
 
 @pytest.mark.skipif(not diagrams.renderer("plantuml"), reason="plantuml not installed")

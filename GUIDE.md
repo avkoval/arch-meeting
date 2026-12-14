@@ -78,6 +78,8 @@ tracker:
 index:
   max_kb: 30                   # the index goes into every agent run; keep it short
   exclude: ["**/node_modules", "*.pdf"]
+agent:                         # optional
+  max_context_k: 300           # a meeting session past 300k tokens is replaced by a new one (cost; default 300)
 ```
 
 Things to decide here:
@@ -208,6 +210,11 @@ In the agent panel, check the **Проєкт** card: the tracker without an erro
   and sections are safe to show; advice, the log and the transcript are not.
 - **Pause / stop.** **Пауза** stops the agent from starting new runs, **Перервати** stops the current run, **Нова сесія**
   makes the next run forget the earlier conversation.
+- **Cost.** Every run resends the whole session, so a long meeting gets more expensive with every run. When the session
+  passes `agent.max_context_k` (300k tokens by default) the runner closes it after the run; the next run starts a new
+  session that reads the transcript and the board files when it needs the earlier part. The log says when this
+  happens. A session that has filled the model's context window ("Prompt is too long") is replaced the same way, and
+  after any other failed run the next try waits 10 s, 20 s, … up to 5 minutes.
 
 ### 2.4 Two purposes, one call
 

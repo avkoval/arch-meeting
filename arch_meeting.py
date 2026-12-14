@@ -443,6 +443,8 @@ class Agent:
         self.lock = threading.Lock()
         self.wake = threading.Event()
         self.proc: subprocess.Popen | None = None
+        self.fails, self.retry_at = 0, 0.0   # failed runs in a row and when the next try may start
+        self.context = 0                     # tokens the session's last request carried
         threading.Thread(target=self._loop, daemon=True).start()
 
     def refresh(self, st: dict | None = None) -> None:
@@ -530,6 +532,8 @@ class Agent:
     def _due(self) -> bool:
         if not self.enabled or self.running or self.attached or self.marker().exists():
             return False
+        if time.time() < self.retry_at and not self.run_now:      # after a failed run, unless the host asks now
+            return False
         if self.pending():
             return True
         lines = self.lines
@@ -571,6 +575,7 @@ class Agent:
     # --- attached session (chapter `attach`) ---------------------------------------------------------------------
 
     SILENT = 600              # a session without calls for 10 minutes is detached by the board
+    MAX_CONTEXT_K = 300       # a session past this many thousand tokens is replaced (settings: agent.max_context_k)
 
     def attach(self, client: str, name: str = "", host: str | None = None) -> str:
         if host and host not in LOCAL:
@@ -688,6 +693,11 @@ class Agent:
                                  "re-read the file when you need it.")
             else:
                 parts.append(f"No project index yet (arch-meeting index {self.project}).")
+        if not self.session and self.processed:
+            parts.append(f"This is a new session for a meeting already under way (the earlier one was closed to keep "
+                         f"the context small). What was said so far is in transcript.md (its first {self.processed} "
+                         "lines are handled) and on the board files; read them when you need them, do not re-handle "
+                         "them.")
         if requests:
             parts.append("Requests typed by the people in the meeting (handle every one):\n" + "\n".join(
                 f"- [{r['id']}] {r.get('at', '')} (open tab: {r.get('tab') or '-'}"
@@ -700,6 +710,10 @@ class Agent:
                      "you touched diagrams or sections, then answer with ONE short line in Ukrainian saying what you "
                      "changed.")
         return "\n\n".join(parts)
+
+    def max_context(self) -> int:
+        k = (self.settings.get("agent") or {}).get("max_context_k") or self.MAX_CONTEXT_K
+        return int(k) * 1000
 
     def instructions(self) -> str:
         """AGENTS.md (common) plus the meeting type's own instructions."""
@@ -758,7 +772,7 @@ class Agent:
             err = "timeout after 900 s"
         code = self.proc.returncode
         (state_dir(self.ws) / "last-run.json").write_text(out or err or "", encoding="utf-8")
-        result = None
+        result, self.fresh, self.rolled = None, False, False
         if self.stopping:
             self.error = "the agent was stopped"
         else:
@@ -766,14 +780,26 @@ class Agent:
                 res = json.loads(out)
                 result = res.get("result")
                 self.session = res.get("session_id") or self.session
+                self.context = context_tokens(res) or self.context
                 if res.get("is_error"):
                     self.error = str(result or res.get("subtype"))
+                    if context_full(res):
+                        self.session = None      # resuming it can only fail again: the next run starts a new one
+                        self.fresh = True
+                elif self.session and self.context >= self.max_context():
+                    self.session = None          # every resumed run pays for the whole context again
+                    self.rolled = True
             except (json.JSONDecodeError, TypeError):
                 self.error = (err or out or f"exit code {code}").strip()[-400:]
                 if self.session and "session" in (err or "").lower():
                     self.session = None          # a stale session: the next run starts fresh
             if code != 0 and not self.error:
                 self.error = f"exit code {code}: {(err or '').strip()[-300:]}"
+        if self.error and not self.fresh:    # the same error again at once is likely: wait 10 s, 20 s … 5 min
+            self.fails += 1
+            self.retry_at = time.time() + min(300, 10 * 2 ** (self.fails - 1))
+        else:
+            self.fails, self.retry_at = 0, 0.0
         if not self.error:                   # a failed run leaves its requests and lines in the inbox
             self.done.update(r["id"] for r in requests)
             self.processed = start + len(lines)
@@ -781,6 +807,7 @@ class Agent:
                 self.index_sent, self.index_pending = self.index_pending, None
         if not self.session:
             self.index_sent = None
+            self.context = 0
         with self.lock:
             done, session, index_sent, processed, runs = (self.done, self.session, self.index_sent, self.processed,
                                                           self.run_no)
@@ -793,12 +820,36 @@ class Agent:
         self.running = False
         append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "agent", "error": bool(self.error),
                                              "text": (result or self.error or "(без відповіді)").strip()[:1500]})
+        if self.fresh:
+            append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                         "Контекст сесії заповнено; наступний запуск почне нову сесію"})
+        elif self.rolled:
+            append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                         f"Контекст сесії досяг ліміту {self.max_context() // 1000} тис. токенів; наступний запуск "
+                         "почне нову сесію"})
+        elif self.error:
+            append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
+                         f"Невдалий запуск підряд: {self.fails}; наступна спроба через "
+                         f"{self.retry_at - time.time():.0f} с"})
         self.on_change()
 
     def status(self) -> dict:
         """agent.status.json: what the board shows about the agent process."""
         return {"state": "running" if self.running else "waiting", "run": self.run_no, "started": self.started,
-                "last": self.last, "error": self.error, "pid": os.getpid()}
+                "last": self.last, "error": self.error, "context": self.context, "pid": os.getpid()}
+
+
+def context_full(res: dict) -> bool:
+    """The resumed session no longer fits the model's context window (Claude Code: "Prompt is too long")."""
+    return res.get("terminal_reason") == "blocking_limit" or "prompt is too long" in str(res.get("result")).lower()
+
+
+def context_tokens(res: dict) -> int:
+    """The size of the session's context: what the last model request of the run carried."""
+    usage = res.get("usage") or {}
+    last = (usage.get("iterations") or [usage])[-1]
+    return sum(int(last.get(k) or 0) for k in ("input_tokens", "cache_read_input_tokens",
+                                                "cache_creation_input_tokens", "output_tokens"))
 
 
 def read_only_rules(sources: list[Path], ws: Path) -> list[str]:
@@ -1190,11 +1241,13 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                                                                  asset_rev=asset_rev, quiet=agent.quiet,
                                                                  batch=agent.batch))
 
+    closing = threading.Event()          # set on Ctrl-C: the open pages' streams end before uvicorn's grace period
+
     async def updates(request: Request):
         async def stream():
             seen = -1
             last_beat = time.time()
-            while not await request.is_disconnected():
+            while not closing.is_set() and not await request.is_disconnected():
                 if seen != rev["n"]:
                     seen = rev["n"]
                     for ev in fragments(await view()):
@@ -1424,6 +1477,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
               Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.agent = agent
+    app.state.closing = closing
     return app
 
 
@@ -1689,7 +1743,14 @@ def main(argv: list[str] | None = None) -> int:
     print(f"attach a session: claude mcp add --transport http arch-meeting {url}mcp")
     if args.open:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    uvicorn.run(app, host=args.host, port=args.port, log_level="warning", timeout_graceful_shutdown=1)
+    class Server(uvicorn.Server):
+        def handle_exit(self, sig, frame):
+            app.state.closing.set()      # without it the streams hang until the grace period cancels them
+            super().handle_exit(sig, frame)
+
+    with contextlib.suppress(KeyboardInterrupt):   # uvicorn re-raises Ctrl-C once it has shut down cleanly
+        Server(uvicorn.Config(app, host=args.host, port=args.port, log_level="warning",
+                              timeout_graceful_shutdown=2)).run()
     return 0
 
 

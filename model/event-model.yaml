@@ -364,6 +364,27 @@ slices:
           - {type: transcript/lines-received, lines: [t-51]}
         when: {type: agent/run, items: [t-51]}
         then: [{type: agent/run-started, run: 10, prompt_includes: ['index path: unchanged since you read it']}]
+      - name: a session whose context is full is dropped; the next run starts a new session
+        given: [{type: agent/run-started, run: 12, session: meeting-session}]
+        when: {type: agent/run-finished, run: 12, error: Prompt is too long}
+        then: [{type: agent/run-failed, run: 12, session: null, next_run: new session, at once}]
+      - name: a session past the context limit is closed after its run, to keep each run cheap
+        given:
+          - {type: settings/checked, agent: {max_context_k: 300}}
+          - {type: agent/run-started, run: 14, session: meeting-session}
+        when: {type: agent/run-finished, run: 14, context_tokens: 312000}
+        then: [{type: agent/run-finished, run: 14, session: null, next_run: new session}]
+      - name: a new session for a meeting under way is told where the earlier part is
+        given:
+          - {type: agent/run-finished, run: 14, session: null, processed_until: 240}
+          - {type: transcript/lines-received, lines: [t-241]}
+        when: {type: agent/run, items: [t-241]}
+        then: [{type: agent/run-started, run: 15, session: new,
+                prompt_includes: ['new session for a meeting already under way', 'first 240 lines']}]
+      - name: after a failed run the next try waits, longer after each failure in a row
+        given: [{type: agent/run-failed, run: 13, error: exit code 1, fails_in_a_row: 2}]
+        when: {type: agent/run, items: [r-12], seconds_since_last_run: 5}
+        then: []
       - name: a batch never grows past the catch-up chunk; older waiting lines go first
         given: [{type: transcript/lines-received, lines: 110}]
         when: {type: agent/run, items: 110, chunk: 60}

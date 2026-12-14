@@ -97,7 +97,8 @@ On the page:
   with «?» and added to the questions. `arch-meeting hear "[10:02] Them: …"` feeds lines by hand (a test, or the
   fallback when voice-to-clip fails).
 - The agent keeps one Claude session for the meeting (in `.arch-meeting/agent.yaml`), so it remembers what was said.
-  **Нова сесія** resets it.
+  **Нова сесія** resets it; past `agent.max_context_k` (300k tokens) the runner starts a new session itself, to keep
+  the cost of each run down.
 
 - **Your own session instead of the headless agent:** `claude mcp add --transport http arch-meeting
   http://127.0.0.1:8790/mcp`, then ask Claude Code to follow the board (`inbox_next` → act → `mark_handled`). While it is
