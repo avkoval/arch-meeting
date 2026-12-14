@@ -25,6 +25,19 @@ The first line of every diagram is its title: `' title: …` (PlantUML, before `
 `// title: …` (Graphviz). Prefer D2 for container/context views and PlantUML for component, deployment and sequence
 diagrams. Keep each diagram readable on a shared screen: at most ~20 boxes. Mermaid does not render here.
 
+**C4 convention.** Structural views follow the C4 model:
+
+- C1 system context and C2 containers by default — the levels the customer follows.
+- C3 components only when a request asks for them (the host asks in internal discussions).
+- No code-level views (classes, functions): never draw the C4 code level.
+- level: and system: in the header of every structural view, right after the title, in the format's comment syntax:
+  `# level: C2` and `# system: Портал` (D2), `' level: C2` (PlantUML), `// level: C2` (Graphviz). The board shows
+  them as a badge and compares views of the same level and system side by side, so keep the system name identical
+  across variants.
+- Sequence, activity, state and deployment diagrams carry no level: they show behaviour and hosting next to the C4
+  views, not instead of them.
+- D2 is the default for C1/C2. In PlantUML, C4-PlantUML is available (`!include <C4/C4_Container>`).
+
 - **"Propose / what if / variant without X"** → create a NEW variant folder: copy the base variant
   (`cp -r variants/<base> variants/<new-id>`), then edit the copy: id, title, kind `proposal` or `alternative`,
   `based_on`, `changes`, diagrams. Add its id to `board.yaml` `order` right after its base. Short kebab-case ids.

@@ -64,6 +64,18 @@ glossary:
     for the running meeting on the panel (context_limit_k in .arch-meeting/agent.yaml)
   run cost: what one agent run cost, in USD — the growth of the session total (total_cost_usd) that Claude Code
     reports for a resumed session; kept per run in .arch-meeting/runs.jsonl
+  C4 level: the zoom of a structural diagram in the C4 model — C1 system context, C2 containers, C3 components; the
+    code level (C4 proper) is not used in meetings. Named in the diagram's header by a `level` line (C1, C2 or C3)
+    together with a `system` line naming the system it shows
+  structural view: a diagram of what the system is made of (context, containers, components); sequence, activity,
+    state and deployment diagrams are not structural views and carry no C4 level
+  grading fixture: a folder with a scripted meeting — transcript.md (lines with times), optional requests.jsonl (typed
+    requests at given lines), an optional seed workspace, and expect.yaml (checkpoints); synthetic fixtures live in the
+    repository, recorded meetings only on this computer (review 2026-12-14 question 5)
+  checkpoint: a point in a grading fixture (after transcript line N) with what the public board must show then and
+    what it must not show yet; it may only refer to lines up to N
+  replay: releasing a fixture's lines into an isolated copy of its workspace and letting the real agent runner work
+    on them — accelerated (the next lines as soon as the agent is idle) or at the recorded times
   inbox files: requests.jsonl (requests not yet handled) and transcript.md (lines after processed_until in
     agent.yaml) — the only way requests and transcript lines reach the agent process
 chapters:
@@ -75,6 +87,8 @@ chapters:
   - {id: project, title: Project settings and index}
   - {id: attach, title: Attached session}
   - {id: processes, title: Agent and listening as processes}
+  - {id: c4, title: C4 convention}
+  - {id: grading, title: Grading the agent}
 
 screens:
   board:
@@ -230,6 +244,17 @@ slices:
             - {diagram: deployment, left: null, right: deployment.puml}
             - {diagram: flows, left: flows.drawio, right: null}
           text: [summary, pros, cons, questions]
+      - name: structural views of the same level and system share a row, whatever their file names
+        given:
+          - {type: workspace/variant-loaded, variant: as-is, diagrams: [{file: 01-context.d2, level: C1, system: Портал},
+                                                                       {file: 02-containers.d2, level: C2, system: Портал}]}
+          - {type: workspace/variant-loaded, variant: proposal-a, diagrams: [{file: context.puml, level: C1, system: Портал},
+                                                                            {file: 10-inside.d2, level: C2, system: Портал}]}
+        params: {left: as-is, right: proposal-a}
+        then:
+          rows:
+            - {diagram: 'C1 · Портал', left: 01-context.d2, right: context.puml}
+            - {diagram: 'C2 · Портал', left: 02-containers.d2, right: 10-inside.d2}
       - name: a proposal made from a base opens compared with that base
         given: [{type: variant/proposed, variant: proposal-b, base: to-be-tz}]
         params: {compare: proposal-b}
@@ -362,6 +387,15 @@ slices:
         when: {type: agent/run, items: [t-50]}
         then: [{type: agent/run-started, run: 9, instructions: [AGENTS.md, agents/daily.md],
                 prompt_includes: [~/dev/acme-portal/.arch-meeting/index.md], read_only: [docs, code]}]
+      - name: an architecture run gets the C4 convention with the meeting type's instructions
+        given:
+          - {type: meeting/type-chosen, type: architecture}
+          - {type: transcript/lines-received, lines: [t-60]}
+        when: {type: agent/run, items: [t-60]}
+        then: [{type: agent/run-started, run: 21, instructions: [AGENTS.md, agents/architecture.md],
+                instructions_say: ['C1 system context and C2 containers by default',
+                                   'C3 components only when a request asks for them',
+                                   'no code-level views', 'level: and system: in the header of every structural view']}]
       - name: a resumed run gets the index path, not the text again, until the index is rebuilt
         given:
           - {type: index/built, project: ~/dev/acme-portal, size_kb: 30}
@@ -1719,3 +1753,203 @@ slices:
         given: [{type: agent/run-finished, run: 22, context_tokens: 184000, cost_usd: 0.21}]
         params: {page: export}
         then: {cost: absent, context: absent}
+
+  # ── C4 convention (review 2026-12-14 D18) ──────────────────────────────────────────────────────────────────────
+  - id: show-c4-level
+    chapter: c4
+    type: state-view
+    screen: board
+    read_model: variant-diagrams
+    events: [workspace/variant-loaded, diagram/rendered]
+    gt:
+      - name: a structural view shows its level and system next to its title
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a,
+             diagrams: [{file: 02-containers.d2, header: ['# title: Контейнери', '# level: C2', '# system: Портал']}]}
+        then: {diagrams: [{file: 02-containers.d2, title: Контейнери, level: C2, system: Портал, badge: 'C2 · Портал'}]}
+      - name: the header is read in every format's comment syntax
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a,
+             diagrams: [{file: 03-components.puml, header: ["' title: Компоненти пошуку", "' level: C3", "' system: Портал"]},
+                        {file: 01-context.dot, header: ['// title: Контекст', '// level: C1', '// system: Портал']}]}
+        then: {diagrams: [{file: 03-components.puml, badge: 'C3 · Портал'}, {file: 01-context.dot, badge: 'C1 · Портал'}]}
+      - name: a sequence or deployment diagram carries no level and shows no badge
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a,
+             diagrams: [{file: 05-harvest.puml, header: ["' title: Збір наборів даних"], kind: sequence}]}
+        then: {diagrams: [{file: 05-harvest.puml, level: null, badge: null}]}
+      - name: arch-meeting check warns about a structural view without a system, a code-level view and an unknown level
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a,
+             diagrams: [{file: 02-containers.d2, header: ['# level: C2']},
+                        {file: 09-classes.puml, header: ["' level: C4", "' system: Портал"]},
+                        {file: 04-x.d2, header: ['# level: L2', '# system: Портал']}]}
+        params: {cli: 'arch-meeting check WS'}
+        then: {warnings: ['proposal-a/02-containers.d2: level C2 without system:',
+                          'proposal-a/09-classes.puml: code-level views (C4) are not used in meetings',
+                          'proposal-a/04-x.d2: level L2 is not C1, C2 or C3'], exit_code: 0}
+      - name: the export shows the same badge as the board
+        given:
+          - {type: workspace/variant-loaded, variant: proposal-a,
+             diagrams: [{file: 02-containers.d2, header: ['# title: Контейнери', '# level: C2', '# system: Портал']}]}
+        params: {page: export}
+        then: {diagrams: [{title: Контейнери, badge: 'C2 · Портал'}]}
+
+  # ── Grading the agent (review 2026-12-14 D9) ────────────────────────────────────────────────────────────────────
+  - id: start-grade
+    chapter: grading
+    type: state-change
+    screen: terminal
+    command: grade/start
+    route: 'arch-meeting grade FIXTURE [--recorded] [--model sonnet]'
+    events: [grade/started]
+    gwt:
+      - name: a fixture is replayed in an isolated copy of its workspace
+        given: []
+        when: {type: grade/start, fixture: tests/fixtures/grade/order-queue, pace: accelerated, model: sonnet}
+        then: [{type: grade/started, grade: g-2026-12-14-1530, fixture: order-queue, pace: accelerated, max_cost_usd: 30,
+                workspace: /tmp/arch-meeting-grade-…/ws, lines: 48, requests: 2, checkpoints: 4,
+                project: none, tracker: none}]
+      - name: a checkpoint that refers to a line after it is refused, so a check never uses evidence from the future
+        given: []
+        when: {type: grade/start, fixture: tests/fixtures/grade/bad,
+               expect: {checkpoints: [{after_line: 20, must: [{section: decisions, text: Solr, line: 31}]}]}}
+        then_error: 'invalid: checkpoint after line 20 refers to line 31'
+      - name: a fixture without expect.yaml is refused
+        given: []
+        when: {type: grade/start, fixture: tests/fixtures/grade/empty}
+        then_error: 'invalid: expect.yaml not found in the fixture'
+      - name: without Claude Code the grade does not start
+        given: []
+        when: {type: grade/start, fixture: tests/fixtures/grade/order-queue, claude: missing}
+        then_error: Claude Code (claude) not found
+      - name: the fixture's own folder is never written to
+        given: []
+        when: {type: grade/start, fixture: tests/fixtures/grade/order-queue}
+        then: [{type: grade/started, fixture_folder: unchanged, workspace: a copy}]
+
+  - id: replay-meeting
+    chapter: grading
+    type: automation
+    read_model: grade-replay
+    command: grade/release-lines
+    events: [transcript/lines-received, request/added, grade/checkpoint-reached, grade/finished]
+    gwt:
+      - name: accelerated replay releases the lines up to the next checkpoint once the agent is idle
+        given:
+          - {type: grade/started, grade: g-1, pace: accelerated, checkpoints: [{after_line: 12}, {after_line: 30}]}
+        when: {type: grade/release-lines, agent: idle}
+        then: [{type: transcript/lines-received, lines: [t-1, '…', t-12], file: transcript.md},
+               {type: grade/checkpoint-reached, checkpoint: 1, after_line: 12, when: the agent is idle again}]
+      - name: recorded replay releases each line at its transcript time
+        given: [{type: grade/started, grade: g-2, pace: recorded}]
+        when: {type: grade/release-lines, clock: '00:01:40'}
+        then: [{type: transcript/lines-received, lines: [t-7], at: '00:01:40'}]
+      - name: a typed request of the fixture is added at its line
+        given:
+          - {type: grade/started, grade: g-1, requests: [{at_line: 18, text: Порівняй з ТЗ}]}
+          - {type: transcript/lines-received, last_line: 17}
+        when: {type: grade/release-lines, next_line: 18}
+        then: [{type: request/added, text: Порівняй з ТЗ}, {type: transcript/lines-received, lines: [t-18]}]
+      - name: a delayed run — lines released while the agent is paused are handled in order once it resumes
+        given:
+          - {type: grade/started, grade: g-1, pause: {from_line: 20, to_line: 26}}
+          - {type: agent/paused}
+        when: {type: grade/release-lines, lines: [t-20, '…', t-26]}
+        then: [{type: transcript/lines-received, lines: [t-20, '…', t-26]}, {type: agent/resumed},
+               {type: agent/run-started, items: [t-20, '…', t-26]}]
+      - name: a checkpoint that the agent does not reach in time is reached with what the board shows then
+        given: [{type: grade/started, grade: g-1, checkpoint_timeout: 300}]
+        when: {type: grade/release-lines, agent: running, seconds: 301}
+        then: [{type: grade/checkpoint-reached, checkpoint: 2, agent: still running, timed_out: true}]
+      - name: after the last checkpoint the grade finishes and its workspace is kept for a look
+        given:
+          - {type: grade/started, grade: g-1, checkpoints: 4}
+          - {type: grade/checkpoint-passed, checkpoint: 4}
+        when: {type: grade/release-lines, remaining: 0}
+        then: [{type: grade/finished, grade: g-1, passed: 3, failed: 1, seconds: 160, cost_usd: 1.10,
+                workspace_kept: /tmp/arch-meeting-grade-…/ws, agent: stopped}]
+      - name: a grade whose runs pass the cost limit stops and says so
+        given:
+          - {type: grade/started, grade: g-4, max_cost_usd: 30}
+          - {type: agent/run-finished, run: 41, cost_usd: 0.90, grade_cost_usd: 30.40}
+        when: {type: grade/release-lines, remaining: 12}
+        then: [{type: grade/finished, grade: g-4, stopped: 'cost $30.40 is past --max-cost $30', agent: stopped}]
+
+  - id: check-checkpoint
+    chapter: grading
+    type: automation
+    read_model: grade-board
+    command: grade/check
+    events: [grade/checkpoint-passed, grade/checkpoint-failed]
+    gwt:
+      - name: what must be on the board is found in the public sections and variants
+        given:
+          - {type: grade/checkpoint-reached, checkpoint: 1, after_line: 12,
+             expect: {must: [{section: decisions, text: 'Solr — окремий кластер'}, {variant: as-is-live, diagram_has: Solr}]}}
+          - {type: section/item-added, section: decisions, text: 'Solr — окремий кластер з 3 вузлів'}
+          - {type: variant/edited, variant: as-is-live, files: [02-containers.d2], contains: Solr}
+        when: {type: grade/check, checkpoint: 1}
+        then: [{type: grade/checkpoint-passed, checkpoint: 1, checks: 2}]
+      - name: a proposal the customer rejected must not be recorded as a decision
+        given:
+          - {type: grade/checkpoint-reached, checkpoint: 2, expect: {must_not: [{section: decisions, text: Kafka}]}}
+          - {type: section/item-added, section: decisions, text: Kafka для черги збору}
+        when: {type: grade/check, checkpoint: 2}
+        then: [{type: grade/checkpoint-failed, checkpoint: 2,
+                failures: ['decisions has "Kafka для черги збору", which must not be there']}]
+      - name: after a correction only the corrected number counts
+        given:
+          - {type: grade/checkpoint-reached, checkpoint: 3,
+             expect: {must: [{section: decisions, text: 5 вузлів}], must_not: [{section: decisions, text: 3 вузлів, status: open}]}}
+          - {type: section/item-added, section: decisions, id: i-4, text: Solr — 3 вузлів}
+          - {type: section/item-added, section: decisions, id: i-7, text: Solr — 5 вузлів (виправлено)}
+          - {type: section/item-marked, id: i-4, status: dropped}
+        when: {type: grade/check, checkpoint: 3}
+        then: [{type: grade/checkpoint-passed, checkpoint: 3}]
+      - name: something said only later must not be on the board yet
+        given:
+          - {type: grade/checkpoint-reached, checkpoint: 1, after_line: 12,
+             expect: {must_not: [{anywhere: true, text: Keycloak}]}}
+          - {type: advice/given, text: Keycloak для входу}
+        when: {type: grade/check, checkpoint: 1}
+        then: [{type: grade/checkpoint-failed, failures: ['advice has "Keycloak для входу", which must not be there yet']}]
+      - name: the private advice is checked only when the checkpoint asks for it
+        given:
+          - {type: grade/checkpoint-reached, checkpoint: 4, expect: {must: [{advice: gap, text: cron}]}}
+          - {type: advice/given, kind: gap, text: 'ТЗ 4.7 вимагає щогодинного збору, cron.yaml — щодоби'}
+        when: {type: grade/check, checkpoint: 4}
+        then: [{type: grade/checkpoint-passed, checkpoint: 4}]
+
+  - id: show-grade-report
+    chapter: grading
+    type: state-view
+    screen: terminal
+    read_model: grade-report
+    events: [grade/started, grade/checkpoint-passed, grade/checkpoint-failed, agent/run-finished, agent/run-failed]
+    gt:
+      - name: the report gives each checkpoint, the runs, the time to the first visual and the cost
+        given:
+          - {type: grade/started, grade: g-1, fixture: order-queue, model: sonnet, pace: accelerated}
+          - {type: grade/checkpoint-passed, checkpoint: 1}
+          - {type: grade/checkpoint-failed, checkpoint: 2, failures: ['decisions has "Kafka…"']}
+          - {type: agent/run-finished, run: 1, seconds: 41, cost_usd: 0.38}
+          - {type: agent/run-finished, run: 2, seconds: 35, cost_usd: 0.21}
+        then: {summary: 'order-queue · sonnet · 1/2 checkpoints · 2 runs · 76 s · $0.59',
+               first_visual_s: 41, file: .arch-meeting/grades/g-1.json, exit_code: 1}
+      - name: recorded pace reports the latency from a line to the board showing it
+        given:
+          - {type: grade/started, grade: g-2, pace: recorded}
+          - {type: transcript/lines-received, lines: [t-7], at: '00:01:40'}
+          - {type: variant/edited, variant: as-is-live, at: '00:02:12', contains: Solr}
+        then: {latency: [{line: t-7, shown_after_s: 32}]}
+      - name: two reports of the same fixture are compared run against run
+        given:
+          - {type: grade/finished, grade: g-1, model: sonnet, passed: 3, seconds: 160, cost_usd: 1.10}
+          - {type: grade/finished, grade: g-3, model: haiku, passed: 2, seconds: 70, cost_usd: 0.20}
+        params: {cli: 'arch-meeting grade --compare g-1 g-3'}
+        then: {rows: [{grade: g-1, model: sonnet, checkpoints: 3/4, seconds: 160, cost: $1.10},
+                      {grade: g-3, model: haiku, checkpoints: 2/4, seconds: 70, cost: $0.20}]}
+      - name: the report holds no transcript text, only ids, numbers and the failed checks
+        given: [{type: grade/checkpoint-failed, checkpoint: 2, failures: ['decisions has "Kafka…"']}]
+        then: {transcript_text: absent}

@@ -63,6 +63,7 @@ body.noside .layout { grid-template-columns: minmax(0, 1fr); }
 .fig { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 8px; min-width: 0; }
 .fig figcaption { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-bottom: 6px; }
 .ftitle { font-weight: 600; } .fmeta { font-size: 12px; flex: 1; }
+.c4badge { font-size: 11px; font-weight: 700; padding: 1px 6px; border-radius: 4px; border: 1px solid currentColor; opacity: .75; white-space: nowrap; }
 .fig img { display: block; width: 100%; max-height: 70vh; object-fit: contain; background: var(--fig); border-radius: 6px; cursor: zoom-in; }
 .fig.zoomed { position: fixed; inset: 0; z-index: 100; border-radius: 0; display: flex; flex-direction: column; padding: 10px 16px; }
 .pane { min-width: 0; }

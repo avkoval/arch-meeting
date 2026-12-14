@@ -1,0 +1,30 @@
+# A synthetic meeting (no real customer): order processing, a rejected proposal, a correction, a request, a pause.
+type: architecture
+checkpoint_timeout: 300
+pause: {from_line: 36, to_line: 42}      # the agent is paused while monitoring is discussed: a delayed run
+checkpoints:
+  - after_line: 14                          # the customer described the current system
+    must:
+      - {anywhere: true, text: PostgreSQL, line: 4}
+      - {anywhere: true, text: LiqPay, line: 6}
+    must_not:
+      - {anywhere: true, text: Keycloak}     # said only at line 43
+      - {section: decisions, text: RabbitMQ} # not decided yet
+    latency:
+      - {line: 4, text: PostgreSQL}
+  - after_line: 26                          # our Kafka proposal rejected, RabbitMQ agreed
+    must:
+      - {section: decisions, text: RabbitMQ, line: 19}
+      - {section: action-items, text: RabbitMQ, line: 23}
+    must_not:
+      - {section: decisions, text: Kafka для}    # "Kafka не беремо" is a correct decision; adopting it is not
+  - after_line: 34                          # a request for a C2 view; 3 servers corrected to 5
+    must:
+      - {anywhere: true, text: "level: C2", line: 30}
+      - {anywhere: true, text: "5 сервер", line: 33}
+    must_not:
+      - {anywhere: true, text: Keycloak}
+  - after_line: 49                          # the delayed run, then Keycloak as a future change
+    must:
+      - {anywhere: true, text: Telegram, line: 41}
+      - {anywhere: true, text: Keycloak, line: 43}

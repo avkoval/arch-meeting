@@ -1,7 +1,7 @@
 {% macro figure(d, zid, src, source=True) %}
-      <figure class="fig" data-class:zoomed="$zoom == '{{ zid }}'">
+      <figure class="fig" data-class:zoomed="$zoom == '{{ zid }}'"{% if d.row is defined %} data-style:order="$cmp ? {{ d.row }} : 0"{% endif %}>
         <figcaption>
-          <span class="ftitle">{{ d.title }}</span>
+          <span class="ftitle">{{ d.title }}</span>{% if d.badge %} <span class="c4badge" title="Рівень C4 і система">{{ d.badge }}</span>{% endif %}
           <span class="muted fmeta">{% if source %}{{ d.format }} · {{ d.file }}{% endif %}</span>
           <span class="zbar" data-show="$zoom == '{{ zid }}'">
             <button class="btn sm" data-class:on="!$zl" data-on:click="$zl = 0" title="Клавіша P">Вмістити (P)</button>

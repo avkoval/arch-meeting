@@ -1,0 +1,118 @@
+#+TITLE: Event model review — arch-meeting: the C4 convention and grading the agent
+#+DATE: 2026-12-14
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]]. Batch 2 of [[file:review-2026-12-14-copilot-ideas-c4.org][the 2026-12-14 decisions
+review]]: D18 (C4 as the convention of architecture meetings) and D9 (grading the agent on scripted meetings). D11
+needs no change: the current oldest-first batching stays. Nothing here is implemented yet.
+
+Approved 2026-12-14
+
+* What changes, in one paragraph
+
+Architecture meetings get one notation: the agent draws system context (C1) and containers (C2) by default, components
+(C3) on request, never code-level views, and names the level and the system in the header of every structural view.
+The board shows that as a badge («C2 · Портал»), the comparison puts views of the same level and system on one row,
+and =arch-meeting check= warns about views that break the rule. =arch-meeting grade FIXTURE= replays a scripted
+meeting through the real agent in an isolated workspace, checks the public board at checkpoints against what had been
+said by then, and reports passed checkpoints, run time, time to the first visual and cost — the baseline that D8 (two
+lanes) and D28 (a second provider) are measured against.
+
+* Decisions built into the model — approve or change
+
+** ACCEPTED D1 The level and the system are header lines of the diagram, like its title
+*Recommendation: accept.* =# level: C2= and =# system: Портал= (=' …= in PlantUML, =// …= in Graphviz) under the
+existing =title:= line ([[file:../arch_meeting.py::51][arch_meeting.py:L51]]). No new file and no field in
+=variant.yaml=, so a diagram copied into a new variant keeps them. Sequence, activity, state and deployment diagrams
+carry no level.
+Slice: =show-c4-level=.
+
+** ACCEPTED D2 C3 components only when a typed request asks for them
+*Recommendation: accept.* The board does not know whether the customer is on the call: the participants list
+(=set-participants=) is modelled but not built. So the rule is "C1 and C2 by default; C3 when a request asks", and the
+host asks when the meeting is internal. The alternative is a =board.yaml= flag =audience: internal= that lets the
+agent draw C3 on its own (question 1).
+Scenario: =run-agent-batch= "an architecture run gets the C4 convention with the meeting type's instructions".
+
+** ACCEPTED D3 The comparison matches structural views by level and system, then by file name
+*Recommendation: accept.* Two variants made by different runs rarely use the same file names; «C2 · Портал» on both
+sides is the row the customer needs. Views without a level keep today's matching by name.
+Scenario: =compare-variants= "structural views of the same level and system share a row, whatever their file names".
+
+** ACCEPTED D4 =check= warns, it does not fail
+*Recommendation: accept.* A structural view without =system:=, a code-level view and an unknown level are warnings
+(exit code 0): workspaces from before the convention keep passing, and the agent still sees the warning when it runs
+=arch-meeting check .= after an edit.
+
+** ACCEPTED D5 No renderer change: D2 stays for C1/C2, C4-PlantUML is the agent's option in =.puml=
+*Recommendation: accept.* The instructions name C4-PlantUML (=!include <C4/C4_Container>=, bundled with PlantUML) as
+an option; the board renders it as any PlantUML file. Nothing new to install.
+
+** ACCEPTED D6 A grade replays a fixture through the real agent, in a copy, with no project and no tracker
+*Recommendation: accept.* =arch-meeting grade FIXTURE= copies the fixture's seed workspace to a temporary folder,
+starts the agent runner there and releases the lines. The fixture folder is never written to. No project is linked
+and no tracker is open, so a grade cannot read or touch real project data. Synthetic fixtures live in
+=tests/fixtures/grade/=; recorded meetings stay outside the repository and are given by path (question 5 of the
+decisions review).
+Slices: =start-grade=, =replay-meeting=.
+
+** ACCEPTED D7 A grade costs real money and is never part of the test suite
+*Recommendation: accept.* Every grade calls Claude; the report shows the cost of each run (from =runs.jsonl=, batch
+1). The tests of the grading code use the fake =claude= the test suite already has; =just test= never starts a
+real grade.
+
+** ACCEPTED D8 Checkpoints are text checks on the public board, no model as a judge
+*Recommendation: accept.* =must= / =must_not= match text (case-insensitive) in a section, in a variant's
+=variant.yaml= and diagram sources, or anywhere. Advice is private, so it is checked only when a checkpoint names it.
+A checkpoint may refer only to lines up to its own line, which =start-grade= verifies before it starts. A model as a
+judge would make the grade itself vary from run to run.
+Slice: =check-checkpoint=.
+
+** ACCEPTED D9 Accelerated pace by default; recorded pace for latency; 300 s per checkpoint
+*Recommendation: accept.* Accelerated releases the next lines as soon as the agent is idle: a 50-line fixture takes a
+few minutes. =--recorded= releases each line at its transcript time and reports the time from a line to the board
+showing it. A checkpoint the agent does not reach in 300 s is checked with what the board shows then.
+
+** ACCEPTED D10 Reports in =.arch-meeting/grades/= of the current folder, without transcript text
+*Recommendation: accept.* One JSON per grade (=g-2026-12-14-1530.json=): checkpoints, failed checks, runs, seconds,
+cost, model, pace. =.arch-meeting/= is git-ignored. =arch-meeting grade --compare g-1 g-3= prints two grades side by
+side. The isolated workspace is kept in =/tmp= for a look after the grade.
+Slice: =show-grade-report=.
+
+* Open questions
+
+1. [@1]  D2: C3 only on request (as modelled), or a =board.yaml= =audience: internal= flag so the agent draws C3 by itself in internal meetings? DECIDED: fine
+2. [@2]  D6: I write the first synthetic fixture (about 50 lines in Ukrainian: a customer describing a system, a rejected proposal, a corrected number, a request, a pause) — or do you want to dictate it? DECIDED: write it
+3. [@3]  D7: should a grade stop itself above a cost limit (e.g. =--max-cost 3= dollars), or is the per-run cost in the report enough? DECIDED: yes, but only if we have this flag enabled. currently for example on a company account there is no specific limit, but may be specifiying it high enough by default is also good idea, lets put 500 for example? I mean it must be 10x higher then expected normal usage
+
+* Changes after the review (2026-12-14)
+
+- Question 3: a grade stops itself when its runs cost more than =--max-cost= (default $30, about 10× the expected
+  cost of a synthetic grade). New scenario in =replay-meeting=: "a grade whose runs pass the cost limit stops and says
+  so"; =grade/started= carries =max_cost_usd=.
+- Question 2: the first synthetic fixture is written with the implementation.
+
+* Completeness check
+
+- Badge «C2 · Портал»: from the diagram's header lines, read where the title is read today
+  ([[file:../arch_meeting.py::99][diagram_title]]). No event attribute is missing.
+- Comparison rows by level: =level= and =system= go into each diagram's entry of the loaded variant; the comparison
+  today groups by file stem.
+- =grade/started= fields (lines, requests, checkpoints) come from the fixture's =transcript.md=, =requests.jsonl= and
+  =expect.yaml=. Gap: the fixture format is new — its schema goes into =GUIDE.md= with the first fixture.
+- The report's runs, seconds and cost come from =runs.jsonl= of the isolated workspace (batch 1) and the run log.
+  Gap: =runs.jsonl= has no run duration today; =agent/run-finished= has =seconds= in the model, so the runner adds
+  =seconds= to the line.
+- Time to the first visual: the first =diagram/rendered= of a changed diagram after the line, from the run log and
+  file times in the isolated workspace.
+
+* Review checklist
+
+- [X] =run-agent-batch= — C4 convention scenario
+- [X] =compare-variants= — rows by level and system
+- [X] =show-c4-level= — new
+- [X] =start-grade= — new
+- [X] =replay-meeting= — new
+- [X] =check-checkpoint= — new
+- [X] =show-grade-report= — new

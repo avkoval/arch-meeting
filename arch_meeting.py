@@ -49,6 +49,8 @@ STATE = ".arch-meeting"
 STATUSES = ("draft", "discussed", "preferred", "rejected")
 KINDS = ("as-is", "to-be", "proposal", "alternative")
 TITLE = re.compile(r"^\s*(?:'|#|%%|//)\s*title:\s*(.+?)\s*$")
+HEADER = re.compile(r"^\s*(?:'|#|%%|//)\s*(level|system):\s*(.+?)\s*$")   # C4 convention (review 2026-12-14 D18)
+C4_LEVELS = ("C1", "C2", "C3")
 EXT = {ext: fmt for fmt, spec in diagrams.FORMATS.items() for ext in spec["ext"]}
 
 
@@ -103,6 +105,43 @@ def diagram_title(path: Path, text: str) -> str:
     return path.stem
 
 
+def diagram_c4(text: str) -> dict:
+    """The C4 level and system named in a diagram's header lines (``# level: C2``, ``# system: Портал``)."""
+    found = {"level": None, "system": None}
+    for line in text.splitlines()[:6]:
+        if m := HEADER.match(line):
+            found[m.group(1)] = m.group(2)
+    level, system = found["level"], found["system"]
+    badge = f"{level} · {system}" if level in C4_LEVELS and system else (level if level in C4_LEVELS else None)
+    return {"level": level, "system": system, "badge": badge}
+
+
+def c4_warnings(variant: str, d: dict) -> list[str]:
+    """What `check` says about a structural view that breaks the C4 convention; warnings only (D4)."""
+    level = d.get("level")
+    if not level:
+        return []
+    if level.upper() == "C4":
+        return [f"{variant}/{d['file']}: code-level views (C4) are not used in meetings"]
+    if level not in C4_LEVELS:
+        return [f"{variant}/{d['file']}: level {level} is not C1, C2 or C3"]
+    if not d.get("system"):
+        return [f"{variant}/{d['file']}: level {level} without system:"]
+    return []
+
+
+def row_key(d: dict) -> str:
+    """The comparison row of a diagram: «C2 · Портал» for a structural view, else its file name without extension."""
+    return d.get("badge") or Path(d["file"]).stem
+
+
+def compare_rows(left: dict, right: dict) -> list[dict]:
+    """Two variants side by side: diagrams of the same level and system (else of the same name) on one row."""
+    keys = list(dict.fromkeys([row_key(d) for d in left["diagrams"]] + [row_key(d) for d in right["diagrams"]]))
+    side = lambda v, k: next((d["file"] for d in v["diagrams"] if row_key(d) == k), None)
+    return [{"diagram": k, "left": side(left, k), "right": side(right, k)} for k in keys]
+
+
 def _list(meta: dict, key: str) -> list[str]:
     value = meta.get(key)
     if isinstance(value, list):
@@ -120,7 +159,8 @@ def load_variant(folder: Path) -> dict:
         fmt = EXT[p.suffix.lower()]
         drawn = diagrams.inline_includes(text, folder) if fmt == "plantuml" else text
         found.append({"file": p.name, "path": str(p), "format": fmt, "title": diagram_title(p, text), "text": text,
-                      "drawn": drawn, "key": hashlib.sha256(f"{fmt}\0{drawn}".encode()).hexdigest()[:20]})
+                      "drawn": drawn, "key": hashlib.sha256(f"{fmt}\0{drawn}".encode()).hexdigest()[:20],
+                      **diagram_c4(text)})
     mtimes = [p.stat().st_mtime for p in [folder, *folder.iterdir()]]
     return {
         "id": folder.name, "title": str(meta.get("title") or folder.name), "kind": str(meta.get("kind") or "proposal"),
@@ -144,9 +184,14 @@ def load(ws: Path) -> dict:
     if meeting_type not in mt.TYPES:
         meeting_type = mt.DEFAULT_TYPE
     roots = [ws] + ([Path(p)] if (p := project_of(ws, board)) else [])
+    variants = [load_variant(folders[v]) for v in order]
+    rows = list(dict.fromkeys(row_key(d) for v in variants for d in v["diagrams"]))
+    for v in variants:                   # compare mode orders both columns by the same rows (D3)
+        for d in v["diagrams"]:
+            d["row"] = rows.index(row_key(d))
     return {
         "title": board.get("title") or ws.name, "subtitle": board.get("subtitle") or "",
-        "variants": [load_variant(folders[v]) for v in order], "advice": advice,
+        "variants": variants, "advice": advice,
         "log": read_jsonl(ws / "log.jsonl")[-60:][::-1],
         "meeting_type": meeting_type, "type_label": mt.TYPES[meeting_type]["label"],
         "sections": mt.board_sections(ws, meeting_type, roots), "board": board,
@@ -234,6 +279,8 @@ def check(ws: Path) -> int:
         if v["kind"] not in KINDS:
             print(f"WARN  {v['id']}: kind '{v['kind']}' is not one of {', '.join(KINDS)}")
         for d in v["diagrams"]:
+            for w in c4_warnings(v["id"], d):
+                print(f"WARN  {w}")
             if d["ok"]:
                 print(f"ok    {v['id']}/{d['file']}  ({d['title']})")
             else:
@@ -780,7 +827,7 @@ class Agent:
             self.save("session", "index_sent")
         requests, lines, start = self.pending(), self.lines[:self.CHUNK], self.processed
         resumed = bool(self.session)
-        self.running, self.error, self.started = True, None, now()
+        self.running, self.error, self.started, self.started_at = True, None, now(), time.time()
         self.run_no += 1
         if self.run_now:
             self.run_now = False
@@ -877,7 +924,8 @@ class Agent:
             if session and line.get("session") == session and line.get("session_cost_usd") is not None:
                 previous = line["session_cost_usd"]
         append_jsonl(state_dir(self.ws) / "runs.jsonl", {
-            "run": self.run_no, "at": now(), "session": session, "context": context_tokens(res) if res else None,
+            "run": self.run_no, "at": now(), "seconds": round(time.time() - getattr(self, "started_at", time.time())),
+            "session": session, "context": context_tokens(res) if res else None,
             "session_cost_usd": total, "cost_usd": px.run_cost(total, previous),
             "error": (self.error or "")[:200] or None})
 
@@ -1746,7 +1794,29 @@ def main(argv: list[str] | None = None) -> int:
     x = sub.add_parser("index", help="build PROJECT/.arch-meeting/index.md, the brief given to every agent run")
     x.add_argument("project", type=Path)
     x.add_argument("--no-summaries", action="store_true", help="titles and headings only, no model calls")
+    gr = sub.add_parser("grade", help="replay a scripted meeting through the real agent and check it (costs money)")
+    gr.add_argument("fixture", type=Path, nargs="?", help="fixture folder: transcript.md, expect.yaml, [workspace/]")
+    gr.add_argument("--recorded", action="store_true", help="release lines at their transcript times (latency)")
+    gr.add_argument("--model", default=os.environ.get("ARCH_MEETING_MODEL", "sonnet"))
+    gr.add_argument("--max-cost", type=float, default=30.0, help="stop above this many dollars (default 30)")
+    gr.add_argument("--compare", nargs="+", metavar="GRADE", help="print saved grades side by side")
+    gr.add_argument("--out", type=Path, default=Path(".arch-meeting") / "grades", help="where reports go")
     args = ap.parse_args(argv)
+    if args.cmd == "grade":
+        import grading
+        if args.compare:
+            reports = [json.loads((args.out / f"{g}.json").read_text(encoding="utf-8")) for g in args.compare]
+            for row in grading.compare(reports):
+                print("  ".join(f"{k}: {v}" for k, v in row.items()))
+            return 0
+        if not args.fixture:
+            ap.error("grade needs a fixture folder (or --compare GRADE …)")
+        try:
+            return grading.run(args.fixture, "recorded" if args.recorded else "accelerated", args.model,
+                               args.max_cost, args.out)
+        except DomainError as exc:
+            print(f"arch-meeting grade: {exc}", file=sys.stderr)
+            return 2
     if args.cmd == "setup":
         return setup_command(args)
     if args.cmd == "index":
