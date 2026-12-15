@@ -79,6 +79,7 @@ index:
   max_kb: 30                   # the index goes into every agent run; keep it short
   exclude: ["**/node_modules", "*.pdf"]
 agent:                         # optional
+  provider: codex              # claude (default) or codex; codex: Claude is never called for this project
   max_context_k: 300           # a meeting session past 300k tokens is replaced by a new one (cost; default 300)
 ```
 

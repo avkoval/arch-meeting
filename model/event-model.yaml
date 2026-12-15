@@ -1211,6 +1211,11 @@ slices:
         then: [{type: settings/drafted, helper: agent,
                 tracker: {kind: jira, project: ACP, access: cli, cli: jira}, reasons: ['README.md:L12 links to Jira'],
                 to_confirm: [tracker]}]
+      - name: setup of a Codex-only project asks Codex, skips `claude mcp list` and writes the provider
+        given: []
+        when: {type: settings/draft, cli: 'arch-meeting setup ~/dev/acme-portal --agent --provider codex'}
+        then: [{type: settings/drafted, helper: agent, agent_run: 'codex exec --sandbox read-only',
+                mcp_servers: not asked, settings: {agent: {provider: codex}}}]
       - name: what neither the scan nor the agent knows is left as a question in the file
         given: []
         when: {type: settings/draft, found: {remote: null, tools: [], commit_ids: []}}
@@ -1321,6 +1326,13 @@ slices:
         given: [{type: index/built, project: ~/dev/acme-portal, documents: 84}]
         when: {type: index/build, changed: [docs/tz.org, plan/estimate.org], added: [docs/new-api.md]}
         then: [{type: index/built, documents: 85, summarised: 3, reused: 82}]
+      - name: a Codex-only project is summarised by Codex, and an MCP tracker is not read through Claude
+        given: [{type: settings/checked, agent: {provider: codex},
+                 tracker: {kind: youtrack, access: mcp, mcp_server: claude.ai YouTrack}}]
+        when: {type: index/build, documents: 3}
+        then: [{type: index/built, summarised: 3, model: 'codex exec --sandbox read-only --ephemeral, low effort',
+                tickets: null, warning: 'трекер недоступний: тікети не увійшли (claude.ai YouTrack: the ticket list
+                through MCP needs Claude Code, and this project uses Codex only; use access: cli)'}]
       - name: a full build summarises the documents an earlier build left without a summary
         given: [{type: index/built, project: ~/dev/acme-portal, documents: 84, summarised: 0, summaries: false}]
         when: {type: index/build, changed: []}
@@ -2354,6 +2366,13 @@ slices:
         given: []
         when: {type: agent/choose-provider, provider: codex, client: 192.0.2.7}
         then_error: forbidden
+      - name: a Codex-only project never runs Claude, whatever the meeting chose before
+        given:
+          - {type: settings/checked, agent: {provider: codex}, reason: closed-source code, Claude is not allowed}
+          - {type: agent/provider-chosen, provider: claude, written_to: .arch-meeting/agent.yaml}
+        when: {type: agent/choose-provider, provider: claude}
+        then_error: 'forbidden: this project allows only Codex (codex) (agent.provider in the project settings)'
+        then: {provider_in_force: codex, panel_offer: none, agent_start_needs: codex}
 
   - id: run-provider-batch
     chapter: providers
@@ -2452,6 +2471,12 @@ slices:
         when: {type: review/ask, variant: proposal-queue, codex: missing}
         then: [{type: review/asked, review: rv-3, variant: proposal-queue, provider: claude, model: fable,
                 button: 'Друга думка (Claude fable)'}]
+      - name: a Codex-only project gets its second opinion from Codex, even with Claude installed
+        given:
+          - {type: settings/checked, agent: {provider: codex, second_opinion: {codex: gpt-5-codex}}}
+          - {type: variant/added, variant: proposal-queue}
+        when: {type: review/ask, variant: proposal-queue, claude: installed}
+        then: [{type: review/asked, variant: proposal-queue, provider: codex, model: gpt-5-codex}]
       - name: the settings name the second-opinion model per provider
         given: [{type: settings/checked, agent: {second_opinion: {claude: opus, codex: codex default}}}]
         when: {type: review/ask, variant: proposal-queue, codex: missing}

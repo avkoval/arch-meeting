@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 from meeting_types import DomainError
@@ -36,16 +37,31 @@ def project_default(settings: dict | None) -> str:
     return p if p in PROVIDERS else DEFAULT
 
 
+def allowed(settings: dict | None) -> tuple[str, ...]:
+    """The providers a project lets see its code and documents: a project whose agent.provider is codex never sends
+    anything to Claude (closed-source repositories where Claude is not allowed) — not the meeting, the second opinion,
+    the index summaries, the ticket list or setup --agent."""
+    return ("codex",) if project_default(settings) == "codex" else PROVIDERS
+
+
+def in_force(chosen: str | None, settings: dict | None) -> str:
+    """The provider a run uses: the meeting's choice when the project allows it, else the project's."""
+    return chosen if chosen in allowed(settings) else project_default(settings)
+
+
 # --- choose-agent-provider -----------------------------------------------------------------------------------------
 
 def decide_choose(state: dict, command: dict) -> list[dict]:
-    """state: provider in force (agent.yaml, else the project's), installed ({provider: bool});
+    """state: provider in force (agent.yaml, else the project's), installed ({provider: bool}), allowed (providers);
     command: provider, by (host | serve), client."""
     if command.get("client") and command["client"] not in LOCAL:
         raise DomainError("forbidden", "the provider is chosen only from this computer")
     provider = command.get("provider")
     if provider not in PROVIDERS:
         raise DomainError("invalid", "provider must be claude or codex")
+    if provider not in state.get("allowed", PROVIDERS):
+        raise DomainError("forbidden", f"this project allows only {', '.join(NAMES[p] for p in state['allowed'])} "
+                                       "(agent.provider in the project settings)")
     if not (state.get("installed") or {}).get(provider):
         raise DomainError("not-found", f"{NAMES[provider]} not found")
     if provider == state.get("provider"):
@@ -142,12 +158,13 @@ def run_tokens(total: dict | None, previous: dict | None) -> dict | None:
 # --- ask-second-opinion, run-second-opinion -------------------------------------------------------------------------
 
 def reviewer(provider: str, settings: dict | None, has=None) -> tuple[str, str | None]:
-    """Who gives the second opinion: the other provider when installed, else the same one with a stronger model
-    (agent.second_opinion in the settings names the model per provider)."""
+    """Who gives the second opinion: the other provider when installed and the project allows it, else the same one
+    with a stronger model (agent.second_opinion in the settings names the model per provider)."""
     has = has or installed
+    provider = in_force(provider, settings)
     other = next(p for p in PROVIDERS if p != provider)
     chosen = ((settings or {}).get("agent") or {}).get("second_opinion") or {}
-    who = other if has(other) else provider
+    who = other if has(other) and other in allowed(settings) else provider
     model = chosen.get(who) if isinstance(chosen, dict) else None
     if model in (None, "", "codex default"):
         model = None if who == other else STRONGEST.get(who)
@@ -216,6 +233,26 @@ def review_command(who: str, model: str | None) -> list[str]:
            "--disallowedTools", "Write", "Edit", "Bash", "NotebookEdit",
            "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}', "--no-session-persistence"]
     return cmd + (["--model", model] if model else [])
+
+
+def ask(provider: str, prompt: str, claude_args: list[str], model: str | None = None, cwd: Path | None = None,
+        timeout: int = 300, effort: str | None = None) -> str | None:
+    """One headless read-only run outside a meeting (index summaries, setup --agent, the ticket list); its final
+    answer, or None when the provider is not installed. Codex runs in the read-only sandbox without a saved session
+    and with its configured model; Claude gets ``claude_args`` (its tools) and ``model``."""
+    exe = shutil.which(provider)
+    if not exe:
+        return None
+    if provider == "codex":
+        cmd = codex_command(exe, "You answer the request; you never change files.", None, None, sandbox="read-only",
+                            effort=effort, ephemeral=True)
+    else:
+        cmd = [exe, "-p", "--output-format", "json", *(["--model", model] if model else []), *claude_args]
+    run = subprocess.run(cmd, input=prompt, capture_output=True, text=True, timeout=timeout, cwd=cwd)
+    if provider == "codex":
+        res = parse_codex(run.stdout)
+        return "" if res["is_error"] else res.get("result") or ""
+    return json.loads(run.stdout).get("result") or ""
 
 
 # --- progress of a one-off run (prepare-baseline) --------------------------------------------------------------------

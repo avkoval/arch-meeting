@@ -671,7 +671,7 @@ class Agent:
         lanes = st.get("lanes") if isinstance(st.get("lanes"), dict) else {}
         self.lanes_mode = lanes.get("mode", "one")
         src = (lanes.get(self.lane) or {}) if self.lane else st      # a lane keeps its own session and cursor
-        provider = st.get("provider") or pv.project_default(self.settings)
+        provider = pv.in_force(st.get("provider"), self.settings)   # a Codex-only project never runs Claude
         if getattr(self, "provider", provider) != provider:
             self.contexts[self.provider] = getattr(self, "context", 0)
             self.context = self.contexts.get(provider, 0)
@@ -1235,6 +1235,8 @@ class Agent:
             v = next((v for v in data["variants"] if v["id"] == variant), None)
             if v is None:
                 raise RuntimeError(f"no variant {variant}")
+            if who not in pv.allowed(self.settings):
+                raise RuntimeError(f"this project allows only {', '.join(pv.allowed(self.settings))}")
             proc = subprocess.run(pv.review_command(who, model), cwd=self.ws, input=pv.review_prompt(self.ws, v),
                                   capture_output=True, text=True, timeout=pv.REVIEW_TIMEOUT, start_new_session=True)
             res = self._parse(who, proc.stdout, proc.stderr)
@@ -1469,12 +1471,15 @@ def agent_args(model: str | None, sources: list[Path], project: Path | None) -> 
 
 
 def start_agent(ws: Path, by: str = "host", client: str | None = None, model: str | None = None,
-                sources: list[Path] | None = None, project: Path | None = None) -> list[dict]:
+                sources: list[Path] | None = None, project: Path | None = None,
+                settings: dict | None = None) -> list[dict]:
     snap = px.snapshot(ws, "agent")
     st = read_yaml(state_dir(ws) / "agent.yaml", {})
     processed = int((st if isinstance(st, dict) else {}).get("processed_until") or 0)
     total = len(read_transcript(ws))
-    state = {"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"], "claude": bool(shutil.which("claude")),
+    provider = pv.in_force((st if isinstance(st, dict) else {}).get("provider"), settings)
+    state = {"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"], "provider": provider,
+             "installed": pv.installed(provider),
              "catch_up": {"from": processed + 1, "until": total} if isinstance(st, dict) and "processed_until" in st
              and total > processed else None}
     events = px.decide_agent_start(state, {"by": by, "client": client})
@@ -1533,7 +1538,7 @@ def choose_provider(ws: Path, provider: str, client: str | None = None, by: str 
     with state_lock(ws):
         st = read_yaml(path, {})
         st = st if isinstance(st, dict) else {}
-        state = {"provider": st.get("provider") or pv.project_default(settings),
+        state = {"provider": pv.in_force(st.get("provider"), settings), "allowed": pv.allowed(settings),
                  "installed": {p: pv.installed(p) for p in pv.PROVIDERS}}
         events = pv.decide_choose(state, {"provider": provider, "client": client, "by": by})
         if events or by == "serve":
@@ -1551,7 +1556,7 @@ def ask_review(ws: Path, variant: str, client: str | None = None, settings: dict
     st = st if isinstance(st, dict) else {}
     done = set(st.get("done") or [])
     reviews = [r for r in read_jsonl(ws / "requests.jsonl") if r.get("kind") == "review"]
-    provider = st.get("provider") or pv.project_default(settings)
+    provider = pv.in_force(st.get("provider"), settings)
     state = {"variants": [v["id"] for v in load(ws)["variants"]],
              "under_way": [r.get("variant") for r in reviews if r.get("id") not in done],
              "reviewer": pv.reviewer(provider, settings), "next_id": f"rv-{len(reviews) + 1}",
@@ -1574,7 +1579,7 @@ def set_lanes(ws: Path, mode: str, client: str | None = None, settings: dict | N
         st = read_yaml(path, {})
         st = st if isinstance(st, dict) else {}
         lanes = st.get("lanes") if isinstance(st.get("lanes"), dict) else {}
-        state = {"mode": lanes.get("mode", "one"), "provider": st.get("provider") or pv.project_default(settings),
+        state = {"mode": lanes.get("mode", "one"), "provider": pv.in_force(st.get("provider"), settings),
                  "settings": settings, "processed_until": int(st.get("processed_until") or 0)}
         for lane in ln.LANES:
             if (lanes.get(lane) or {}).get("processed_until") is not None:
@@ -1862,7 +1867,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
     startup = {"msg": ""}
     if agent_on:
         try:
-            start_agent(ws, "serve", model=model, sources=sources, project=project)
+            start_agent(ws, "serve", model=model, sources=sources, project=project, settings=settings)
         except DomainError as exc:
             startup["msg"] = f"агента не запущено: {exc.message or exc}"
 
@@ -1875,7 +1880,8 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         data["agent"] = {**a, **px.agent_view(px.snapshot(ws, "agent"), paused=not a["enabled"],
                                               waiting={"requests": a["pending"], "lines": a["heard"]},
                                               provider=agent.provider,
-                                              offer=pv.LABELS[other] if pv.installed(other) else None)}
+                                              offer=pv.LABELS[other] if pv.installed(other)
+                                              and other in pv.allowed(agent.settings) else None)}
         status = px.snapshot(ws, "agent").get("status") or {}
         data["usage"] = usage(ws, agent, status)
         data["lanes"] = {"mode": agent.lanes_mode,
@@ -2161,7 +2167,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                    "record": lambda: start_listening(ws, "record", client),
                    "unlisten": lambda: stop_listening(ws, False, client),
                    "stoprecord": lambda: stop_listening(ws, True, client),
-                   "agent-start": lambda: start_agent(ws, "host", client, model, sources, project),
+                   "agent-start": lambda: start_agent(ws, "host", client, model, sources, project, settings),
                    "agent-kill": lambda: stop_agent(ws, client),
                    "agent-on": lambda: set_agent_paused(ws, False, client),
                    "agent-off": lambda: set_agent_paused(ws, True, client)}
@@ -2363,7 +2369,7 @@ def agent_command(ws: Path, args, sources: list[Path], project: Path | None, set
         return run_agent_process(ws, args.model, sources, project, settings, args.by)
     try:
         if args.start:
-            events = start_agent(ws, "cli", model=args.model, sources=sources, project=project)
+            events = start_agent(ws, "cli", model=args.model, sources=sources, project=project, settings=settings)
         elif args.stop:
             events = stop_agent(ws)
         elif args.pause or args.resume:
@@ -2431,11 +2437,17 @@ def setup_command(args) -> int:
             return 1
         print("ok")
         return 0
-    print("scanning the repository, CLIs and MCP servers…", file=sys.stderr)
-    found = pj.scan(project)
+    provider = args.provider
+    if not provider:
+        try:
+            provider = pv.project_default(pj.read_settings(project))
+        except DomainError:
+            provider = pv.DEFAULT
+    print("scanning the repository, CLIs" + (" and MCP servers…" if provider == "claude" else "…"), file=sys.stderr)
+    found = pj.scan(project, provider)
     if args.agent:
-        print("asking a headless agent to fill the gaps…", file=sys.stderr)
-        found["agent"] = pj.agent_help(project, found)
+        print(f"asking a headless agent ({pv.NAMES[provider]}) to fill the gaps…", file=sys.stderr)
+        found["agent"] = pj.agent_help(project, found, provider)
     d = pj.draft(found)
     path = pj.write_draft(project, d)
     print(path)
@@ -2699,6 +2711,8 @@ def main(argv: list[str] | None = None) -> int:
     u = sub.add_parser("setup", help="draft or check .arch-meeting-settings.yaml of a project repository")
     u.add_argument("project", type=Path)
     u.add_argument("--agent", action="store_true", help="also ask a headless agent to fill what the scan could not")
+    u.add_argument("--provider", choices=pv.PROVIDERS, help="the project's agent (default: agent.provider of existing "
+                   "settings, else claude); codex: Claude is never called for this project")
     u.add_argument("--check", action="store_true", help="check the settings: folders, clones, the tracker answers")
     u.add_argument("--clone", action="store_true", help="with --check: clone code folders missing on this computer")
     x = sub.add_parser("index", help="build PROJECT/.arch-meeting/index.md, the brief given to every agent run")

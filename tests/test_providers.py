@@ -134,6 +134,22 @@ def test_unknown_provider():
     assert str(e.value) == "invalid: provider must be claude or codex"
 
 
+@scenario("choose-agent-provider", "a Codex-only project never runs Claude, whatever the meeting chose before")
+def test_codex_only_project(ws, both, monkeypatch):
+    arch_meeting.init_workspace(ws, "feature")
+    set_agent(ws, provider="claude")
+    only = {"agent": {"provider": "codex"}}
+    with pytest.raises(DomainError) as e:
+        arch_meeting.choose_provider(ws, "claude", settings=only)
+    assert str(e.value) == "forbidden: this project allows only Codex (codex) (agent.provider in the project settings)"
+    assert arch_meeting.Agent(ws, None, [], lambda: None, runner=False, settings=only).provider == "codex"
+    assert pv.reviewer("claude", only) == ("codex", None)
+    monkeypatch.setattr(pv, "installed", lambda p: p == "claude")
+    with pytest.raises(DomainError) as e:
+        arch_meeting.start_agent(ws, "host", settings=only)
+    assert str(e.value) == "not-found: Codex (codex) not found"
+
+
 @scenario("choose-agent-provider", "the provider is chosen only from this computer")
 def test_choose_forbidden():
     with pytest.raises(DomainError) as e:
@@ -295,6 +311,15 @@ def test_ask_review(ws, both):
     line = arch_meeting.read_jsonl(ws / "requests.jsonl")[-1]
     assert line["kind"] == "review" and line["variant"] == "proposal-queue"
     assert arch_meeting.Agent(ws, None, [], lambda: None, runner=False).pending() == []    # not a meeting request
+
+
+@scenario("ask-second-opinion", "a Codex-only project gets its second opinion from Codex, even with Claude installed")
+def test_ask_review_codex_only(ws, both):
+    arch_meeting.init_workspace(ws, "architecture")
+    variant(ws, "proposal-queue")
+    settings = {"agent": {"provider": "codex", "second_opinion": {"codex": "gpt-5-codex"}}}
+    events = arch_meeting.ask_review(ws, "proposal-queue", settings=settings)
+    assert events[0]["provider"] == "codex" and events[0]["model"] == "gpt-5-codex"
 
 
 @scenario("ask-second-opinion", "a review of a variant that is not there is refused")

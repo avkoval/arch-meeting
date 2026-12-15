@@ -19,6 +19,7 @@ from pathlib import Path
 
 import yaml
 
+import providers as pv
 from meeting_types import TYPES, DomainError
 
 SETTINGS = ".arch-meeting-settings.yaml"
@@ -248,9 +249,13 @@ MCP_LIST_CALL = {   # the exact call that lists open tickets, per tracker kind (
 }
 
 
-def _mcp_tickets(tracker: dict, limit: int = 200, attempts: int = 2) -> list[dict]:
-    """Open tickets through an MCP server: a small headless run limited to the server's read tools, told the exact
-    call to make; retried once, because a run can fail to load a deferred tool."""
+def _mcp_tickets(tracker: dict, limit: int = 200, attempts: int = 2, provider: str = "claude") -> list[dict]:
+    """Open tickets through an MCP server: a small headless Claude run limited to the server's read tools, told the
+    exact call to make; retried once, because a run can fail to load a deferred tool. A Codex-only project has no
+    such run (Codex runs without network), so its tracker is read with the command-line tool."""
+    if provider != "claude":
+        raise DomainError("forbidden", f"{tracker.get('mcp_server')}: the ticket list through MCP needs Claude Code, "
+                                       "and this project uses Codex only; use access: cli")
     exe = shutil.which("claude")
     if not exe:
         raise DomainError("not-found", "claude not found")
@@ -284,11 +289,11 @@ def _mcp_tickets(tracker: dict, limit: int = 200, attempts: int = 2) -> list[dic
     raise DomainError("check-failed", f"{tracker.get('mcp_server')}: no ticket list ({detail})")
 
 
-def open_tickets(tracker: dict | None, limit: int = 200) -> list[dict]:
+def open_tickets(tracker: dict | None, limit: int = 200, provider: str = "claude") -> list[dict]:
     if not tracker or not tracker.get("kind"):
         return []
     if tracker.get("access") == "mcp":
-        return _mcp_tickets(tracker, limit)
+        return _mcp_tickets(tracker, limit, provider=provider)
     return _cli_tickets(tracker, limit)
 
 
@@ -364,12 +369,14 @@ def draft(found: dict) -> dict:
     settings = {"project": found.get("name") or "project", "default_type": agent.get("default_type") or "generic",
                 "docs": docs, "code": [{"name": found.get("name") or "project", "path": "."}], "tracker": tracker,
                 "index": {"max_kb": 30, "exclude": ["**/node_modules", "*.pdf"]}}
+    if found.get("provider") == "codex":
+        settings["agent"] = {"provider": "codex"}
     return {"type": "settings/drafted", "settings": settings, "tracker": tracker, "docs": docs,
             "alternative": alternative, "reasons": reasons, "to_confirm": to_confirm,
             "questions": questions, "helper": "agent" if agent else "scan"}
 
 
-def scan(project: Path) -> dict:
+def scan(project: Path, provider: str = "claude") -> dict:
     """What the setup finds in the repository and on this computer."""
     def git(*args):
         try:
@@ -389,14 +396,13 @@ def scan(project: Path) -> dict:
         if len(docs) >= 2:
             folders.append(d.name)
     return {"name": project.name, "remote": remote, "commit_ids": ids[:20], "tools": tools,
-            "logged_in": [c for c in tools if logged_in(c)], "mcp_servers": mcp_servers(), "doc_folders": folders}
+            "logged_in": [c for c in tools if logged_in(c)], "doc_folders": folders, "provider": provider,
+            "mcp_servers": mcp_servers() if provider == "claude" else {}}
 
 
-def agent_help(project: Path, found: dict) -> dict:
-    """--agent: one headless run reads README / CLAUDE.md / AGENTS.md and fills what the scan could not, with reasons."""
-    exe = shutil.which("claude")
-    if not exe:
-        return {}
+def agent_help(project: Path, found: dict, provider: str = "claude") -> dict:
+    """--agent: one headless run of the project's provider reads README / CLAUDE.md / AGENTS.md and fills what the scan
+    could not, with reasons."""
     prompt = (
         "You help configure the meeting tool for the project in the current folder. Read README*, CLAUDE.md, "
         "AGENTS.md and the top-level folders (do not change anything). What a scan already found:\n"
@@ -407,11 +413,9 @@ def agent_help(project: Path, found: dict) -> dict:
         '"reasons": {"tracker": ["file:line that shows it"], "docs": ["..."]}, '
         '"questions": ["what you could not find out, in Ukrainian"]}')
     try:
-        run = subprocess.run([exe, "-p", "--output-format", "json", "--model", "sonnet", "--allowedTools", "Read",
-                              "Glob", "Grep", "Bash(ls:*)", "--strict-mcp-config", "--mcp-config",
-                              '{"mcpServers": {}}'], input=prompt, capture_output=True, text=True, timeout=600,
-                             cwd=project)
-        result = json.loads(run.stdout).get("result") or ""
+        result = pv.ask(provider, prompt, ["--allowedTools", "Read", "Glob", "Grep", "Bash(ls:*)",
+                                           "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}'],
+                        model="sonnet", cwd=project, timeout=600)
         return json.loads(re.search(r"\{.*\}", result, re.DOTALL).group(0))
     except (json.JSONDecodeError, AttributeError, TypeError, subprocess.TimeoutExpired, OSError):
         return {}
@@ -441,6 +445,9 @@ def settings_text(d: dict) -> str:
     else:
         lines.append("tracker: null")
     lines.append(yaml.safe_dump({"index": s["index"]}, allow_unicode=True, default_flow_style=None).strip())
+    if s.get("agent"):
+        lines.append("agent:")
+        lines.append(f"  provider: {s['agent']['provider']}    # only Codex sees this project; Claude is never called")
     if d["questions"]:
         lines.append("")
         lines += [f"# ? {q}" for q in d["questions"]]
@@ -463,9 +470,10 @@ def write_draft(project: Path, d: dict) -> Path:
 
 # --- setup --check ----------------------------------------------------------------------------------------------------
 
-def check(project: Path, clone: bool = False, tickets=open_tickets) -> dict:
+def check(project: Path, clone: bool = False, tickets=None) -> dict:
     """settings/checked or settings/check-failed with every reason; a secret in the file refuses the check."""
     settings = read_settings(project)
+    tickets = tickets or (lambda t: open_tickets(t, provider=pv.project_default(settings)))
     reasons = list(settings.get("docs_errors") or [])
     for d in settings["docs"]:
         if not (project / d["path"]).is_dir():
@@ -584,23 +592,24 @@ def outline(path: Path, text: str) -> dict:
     return {"title": title, "headings": heads[:8], "first": first[:200]}
 
 
-def summarise(batch: list[tuple[str, str]], model: str = "haiku") -> dict[str, str]:
-    """One line per document from a small model; {} when claude is not there or fails."""
-    exe = shutil.which("claude")
-    if not exe or not batch:
+def summarise(batch: list[tuple[str, str]], model: str = "haiku", provider: str = "claude") -> dict[str, str]:
+    """One line per document from a small model of the project's provider (Codex: its configured model at low
+    effort); {} when the provider is not there or fails."""
+    if not batch:
         return {}
     parts = "\n\n".join(f"=== {rel} ===\n{text[:6000]}" for rel, text in batch)
     prompt = ("For each document below write ONE line (at most 25 words) saying what it is and what it decides or "
               "requires, in the document's language. Answer with JSON only: {\"path\": \"line\", …}.\n\n" + parts)
     try:
-        run = subprocess.run([exe, "-p", "--output-format", "json", "--model", model, "--strict-mcp-config",
-                              "--mcp-config", '{"mcpServers": {}}', "--allowedTools", ""],
-                             input=prompt, capture_output=True, text=True, timeout=300)
-        result = json.loads(run.stdout).get("result") or ""
+        result = pv.ask(provider, prompt, ["--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}',
+                                           "--allowedTools", ""], model=model, effort="low")
         data = json.loads(re.search(r"\{.*\}", result, re.DOTALL).group(0))
         return {str(k): str(v).strip() for k, v in data.items()}
     except (json.JSONDecodeError, AttributeError, TypeError, subprocess.TimeoutExpired, OSError):
         return {}
+
+
+_summarise = summarise          # build_index's own `summarise` argument hides the function
 
 
 def code_modules(entry: dict) -> list[dict]:
@@ -641,10 +650,14 @@ def pull_clones(settings: dict) -> list[str]:
     return updated
 
 
-def build_index(project: Path, summaries: bool = True, tickets=open_tickets, summarise=summarise,
+def build_index(project: Path, summaries: bool = True, tickets=None, summarise=None,
                 log=lambda _msg: None) -> dict:
-    """index/built: PROJECT/.arch-meeting/index.md; only changed documents are summarised again."""
+    """index/built: PROJECT/.arch-meeting/index.md; only changed documents are summarised again. Summaries and the
+    ticket list use the project's provider (agent.provider)."""
     settings = read_settings(project)
+    provider = pv.project_default(settings)
+    tickets = tickets or (lambda t: open_tickets(t, provider=provider))
+    summarise = summarise or (lambda batch: _summarise(batch, provider=provider))
     state = project / STATE
     state.mkdir(exist_ok=True)
     if not (state / ".gitignore").exists():

@@ -109,6 +109,11 @@ On the page:
   settings choose the agent; the runner never switches by itself when one fails. Each keeps its own session. Codex
   runs in its `workspace-write` sandbox (writes only in the workspace, no network, so no tracker), with its own
   configured model (`agent.codex_model` to override); its runs are counted in tokens, not dollars.
+- **Codex-only projects.** `agent.provider: codex` in the project settings keeps Claude away from the project
+  entirely, for closed-source code where Claude is not allowed: the panel offers no switch to Claude, the second
+  opinion comes from Codex, `arch-meeting index` summarises with Codex, and `arch-meeting setup --provider codex`
+  asks Codex and skips `claude mcp list`. An MCP tracker needs Claude, so such a project reads its tickets with
+  `gh` / `glab` / `jira` (`access: cli`); otherwise the index is built without tickets and says so.
 - **Meeting language.** «Мова зустрічі uk | en» on the panel (or `init --language en`): new recordings, everything
   the agent writes, and the export, the confirmed-decisions page and `/stage` follow it; the board's own interface
   stays Ukrainian. Attaching to a recording keeps the recording's own language.

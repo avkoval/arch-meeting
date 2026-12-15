@@ -21,6 +21,7 @@ import threading
 import time
 from pathlib import Path
 
+import providers as pv
 from meeting_types import DomainError
 
 STATE = ".arch-meeting"
@@ -45,14 +46,15 @@ def _local(client: str | None) -> None:
 
 
 def decide_agent_start(state: dict, command: dict) -> list[dict]:
-    """state: pid, alive, claude (on PATH), catch_up {from, until} or None; command: by (host | serve | cli), client."""
+    """state: pid, alive, provider (in force), installed (its command on PATH), catch_up {from, until} or None;
+    command: by (host | serve | cli), client."""
     _local(command.get("client"))
     if state.get("alive"):
         if command.get("by") == "serve":
             return []
         raise DomainError("conflict", f"the agent already runs (pid {state['pid']})")
-    if not state.get("claude"):
-        raise DomainError("not-found", "Claude Code (claude) not found")
+    if not state.get("installed"):
+        raise DomainError("not-found", f"{pv.NAMES[state.get('provider') or pv.DEFAULT]} not found")
     event = {"type": "agent/process-started", "by": command.get("by") or "host"}
     if state.get("pid"):
         event["replaced_stale"] = state["pid"]

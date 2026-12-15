@@ -54,6 +54,46 @@ def test_draft_agent():
     assert "ПЕРЕВІРТЕ" in pj.settings_text(d)
 
 
+def fake_cli(folder, name, body):
+    """An executable `name` on PATH that runs ``body`` (Python); it also records that it was called."""
+    exe = folder / name
+    exe.write_text(f"#!/usr/bin/env python\nimport sys, pathlib\n"
+                   f"pathlib.Path({str(folder / (name + '.called'))!r}).write_text(' '.join(sys.argv[1:]))\n{body}")
+    exe.chmod(0o755)
+
+
+CODEX_ANSWER = ("import json, re\nprompt = sys.stdin.read()\n"
+                "answer = {p: 'codex: ' + p for p in re.findall(r'=== (.+?) ===', prompt)} or "
+                "{'tracker': None, 'docs': ['docs'], 'questions': []}\n"
+                "print(json.dumps({'type': 'thread.started', 'thread_id': 'th-1'}))\n"
+                "print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', "
+                "'phase': 'final_answer', 'text': json.dumps(answer)}}))\n")
+
+
+@pytest.fixture
+def codex_only_path(tmp_path, monkeypatch):
+    """Codex and Claude both on PATH; Claude only records that it was called."""
+    bin_ = tmp_path / "bin"
+    bin_.mkdir()
+    fake_cli(bin_, "codex", CODEX_ANSWER)
+    fake_cli(bin_, "claude", "print('{\"result\": \"[]\"}')\n")
+    monkeypatch.setenv("PATH", f"{bin_}:/usr/bin:/bin")
+    return bin_
+
+
+@scenario("draft-project-settings", "setup of a Codex-only project asks Codex, skips `claude mcp list` and writes the provider")
+def test_draft_codex_only(project, codex_only_path, monkeypatch):
+    monkeypatch.setattr(pj, "logged_in", lambda cli: False)
+    found = pj.scan(project, "codex")
+    found["agent"] = pj.agent_help(project, found, "codex")
+    assert found["mcp_servers"] == {} and found["agent"]["docs"] == ["docs"]
+    assert 'sandbox_mode="read-only"' in (codex_only_path / "codex.called").read_text()
+    assert not (codex_only_path / "claude.called").exists()
+    d = pj.draft(found)
+    assert d["settings"]["agent"] == {"provider": "codex"}
+    assert yaml.safe_load(pj.settings_text(d))["agent"] == {"provider": "codex"}
+
+
 @scenario("draft-project-settings", "what neither the scan nor the agent knows is left as a question in the file")
 def test_draft_questions():
     d = pj.draft({"remote": None, "tools": [], "commit_ids": []})
@@ -414,6 +454,19 @@ def test_plain_and_mixed_lists_normalise():
     mixed, errors = pj.doc_groups(["meetings", {"path": "c", "label": "Вимоги", "priority": 1},
                                    {"path": "o", "label": "Наші", "priority": 3}])
     assert not errors and [(g["path"], g["priority"]) for g in mixed] == [("c", 1), ("o", 3), ("meetings", 4)]
+
+
+@scenario("build-project-index", "a Codex-only project is summarised by Codex, and an MCP tracker is not read through Claude")
+def test_index_codex_only(project, codex_only_path):
+    text = (project / pj.SETTINGS).read_text()
+    text = text.replace("  access: cli\n  cli: glab\n", "  access: mcp\n  mcp_server: claude.ai GitLab\n")
+    (project / pj.SETTINGS).write_text(text + "agent:\n  provider: codex\n")
+    event = pj.build_index(project)
+    assert event["summarised"] == 3 and event["tickets"] is None
+    assert "needs Claude Code, and this project uses Codex only; use access: cli" in event["warning"]
+    assert "codex: docs/tz.org" in (project / ".arch-meeting" / "index.md").read_text()
+    assert 'model_reasoning_effort="low"' in (codex_only_path / "codex.called").read_text()
+    assert not (codex_only_path / "claude.called").exists()
 
 
 @scenario("build-project-index", "a full build summarises the documents an earlier build left without a summary")
