@@ -150,6 +150,16 @@ def test_codex_only_project(ws, both, monkeypatch):
     assert str(e.value) == "not-found: Codex (codex) not found"
 
 
+def test_serve_banner_codex_only(ws):
+    arch_meeting.init_workspace(ws, "feature")
+    set_agent(ws, provider="claude")
+    lines = arch_meeting.serve_banner(ws, {"agent": {"provider": "codex"}}, "sonnet", "http://127.0.0.1:8790/")
+    assert lines == ["agent: Codex (codex), model codex default (this project allows only Codex)",
+                     "attach a session: codex mcp add arch-meeting --url http://127.0.0.1:8790/mcp"]
+    lines = arch_meeting.serve_banner(ws, {}, "sonnet", "http://127.0.0.1:8790/")
+    assert lines[0] == "agent: Claude Code (claude), model sonnet" and len(lines) == 3
+
+
 @scenario("choose-agent-provider", "the provider is chosen only from this computer")
 def test_choose_forbidden():
     with pytest.raises(DomainError) as e:

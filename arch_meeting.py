@@ -16,6 +16,7 @@ import base64
 import contextlib
 import datetime
 import hashlib
+import importlib.metadata
 import json
 import os
 import re
@@ -2415,6 +2416,28 @@ def listen_command(ws: Path, args) -> int:
     return 0
 
 
+def app_version() -> str:
+    try:
+        return importlib.metadata.version("arch-meeting")
+    except importlib.metadata.PackageNotFoundError:
+        return "dev"
+
+
+def serve_banner(ws: Path, settings: dict | None, model: str | None, url: str) -> list[str]:
+    """What `serve` says about the agent: the provider in force and its model, and how to attach a session of a
+    provider the project allows (a Codex-only project never names Claude)."""
+    st = read_yaml(state_dir(ws) / "agent.yaml", {})
+    provider = pv.in_force((st if isinstance(st, dict) else {}).get("provider"), settings)
+    shown = ((settings or {}).get("agent") or {}).get("codex_model") or "codex default" if provider == "codex" \
+        else model or "default"
+    only = " (this project allows only Codex)" if pv.allowed(settings) == ("codex",) else ""
+    out = [f"agent: {pv.NAMES[provider]}, model {shown}{only}"]
+    attach = {"claude": f"claude mcp add --transport http arch-meeting {url}mcp",
+              "codex": f"codex mcp add arch-meeting --url {url}mcp"}
+    out += [f"attach a session: {attach[p]}" for p in pv.allowed(settings)]
+    return out
+
+
 def setup_command(args) -> int:
     project = args.project.expanduser().resolve()
     if not project.is_dir():
@@ -2648,7 +2671,7 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--host", default="127.0.0.1")
     s.add_argument("--open", action="store_true")
     s.add_argument("--model", default=os.environ.get("ARCH_MEETING_MODEL", "sonnet"),
-                   help="Claude model for the agent (default: sonnet, or ARCH_MEETING_MODEL)")
+                   help="Claude model for the agent (default: sonnet, or ARCH_MEETING_MODEL); Codex uses agent.codex_model")
     s.add_argument("--source", type=Path, action="append", default=[],
                    help="read-only source folder for the agent, repeatable (default: the workspace's parent)")
     s.add_argument("--no-agent", action="store_true", help="do not start the agent process (it may run already)")
@@ -2859,11 +2882,12 @@ def main(argv: list[str] | None = None) -> int:
             ap.error(str(exc))
     app = make_app(ws, args.model, sources, not args.no_agent, project, settings)
     url = f"http://{args.host}:{args.port}/"
-    print(f"arch-meeting: {url}  workspace {ws}  agent model {args.model}  {diagrams.summary_line()}")
+    print(f"arch-meeting {app_version()}: {url}  workspace {ws}  {diagrams.summary_line()}")
     if project:
         tools = pj.agent_tools(settings.get("tracker"))
         print(f"project {project}  sources {len(sources)}  tracker {', '.join(tools['allowed']) or 'none'}")
-    print(f"attach a session: claude mcp add --transport http arch-meeting {url}mcp")
+    for line in serve_banner(ws, settings, args.model, url):
+        print(line)
     if args.open:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     class Server(uvicorn.Server):

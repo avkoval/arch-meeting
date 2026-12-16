@@ -86,6 +86,8 @@ def read_settings(project: Path) -> dict:
                                      "  mcp_server: claude.ai YouTrack   # as `claude mcp list` prints it")
     if tracker and tracker.get("kind") not in TRACKERS:
         raise DomainError("invalid", f"tracker kind must be {', '.join(TRACKERS)}")
+    if isinstance(local, dict) and isinstance(local.get("agent"), dict):   # e.g. a computer where only Codex is allowed
+        data["agent"] = {**(data.get("agent") if isinstance(data.get("agent"), dict) else {}), **local["agent"]}
     data["code"] = code_entries(project, data.get("code"), local.get("code") if isinstance(local, dict) else None)
     data["docs"], data["docs_errors"] = doc_groups(data.get("docs"))
     return data

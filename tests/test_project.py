@@ -469,6 +469,11 @@ def test_index_codex_only(project, codex_only_path):
     assert not (codex_only_path / "claude.called").exists()
 
 
+def test_local_settings_choose_codex(project):
+    (project / pj.LOCAL).write_text("agent:\n  provider: codex\n")
+    assert pj.read_settings(project)["agent"] == {"provider": "codex"}
+
+
 @scenario("build-project-index", "a full build summarises the documents an earlier build left without a summary")
 def test_full_build_after_no_summaries(project):
     first = pj.build_index(project, summaries=False, tickets=fake_tickets, summarise=fake_summarise)
