@@ -25,6 +25,22 @@
   </section>
 
   <section class="card">
+    <h2>Екран зустрічі</h2>
+    {% if not capture.available %}<p class="err">xdotool не знайдено на PATH (pacman -S xdotool)</p>{% endif %}
+    <p class="muted">Стан: <b>{{ capture.state }}</b>{% if capture.frames %} · знімків: {{ capture.frames }}{% endif %}</p>
+    {% if capture.error %}<p class="err">{{ capture.error }}</p>{% endif %}
+    <div class="row">
+      <button class="btn ghost" title="Після натискання клацніть на вікні зустрічі (Google Meet, Slack, Teams, Zoom)"
+              data-on:click="$flash = 'Клацніть на вікні зустрічі'; @post('/control/capture-choose')">Вибрати вікно</button>
+      {% if capture.window %}
+      <button class="btn" data-on:click="@post('/control/capture-shot')">Знімок</button>
+      {% if capture.on %}<button class="btn" data-on:click="@post('/control/capture-stop')">Не стежити</button>
+      {% else %}<button class="btn primary" data-on:click="@post('/control/capture-start')">Стежити за вікном</button>{% endif %}
+      {% endif %}
+    </div>
+  </section>
+
+  <section class="card">
     <h2>Запит агенту</h2>
     <form data-on:submit__prevent="@post('/ask')">
       <textarea rows="3" data-bind:ask placeholder="{% if meeting_type == 'architecture' %}Напр.: запропонуй варіант без окремого API Gateway; чим відрізняється від ТЗ?{% else %}Напр.: чи підтримує поточний код експорт у CSV? що кажуть тікети про цю функцію?{% endif %}"

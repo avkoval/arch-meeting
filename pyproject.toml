@@ -1,6 +1,6 @@
 [project]
 name = "arch-meeting"
-version = "0.13.0"
+version = "0.14.0"
 description = "Live architecture-discussion board: variants as tabs, diagrams rendered locally, an AI agent following the meeting"
 readme = "README.md"
 license = "MIT"
@@ -15,6 +15,7 @@ dependencies = [
     "starlette>=0.47",
     "uvicorn[standard]>=0.35",
     "watchfiles>=1.0",
+    "pillow>=11",
 ]
 
 [project.urls]
@@ -31,7 +32,7 @@ requires = ["hatchling"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-only-include = ["arch_meeting.py", "diagrams.py", "screens.py", "meeting_types.py", "project.py", "mcp_inbox.py", "processes.py", "grading.py", "stage.py", "providers.py", "language.py", "lanes.py", "arch_meeting_ui", "AGENTS.md", "agents"]
+only-include = ["arch_meeting.py", "capture.py", "diagrams.py", "screens.py", "meeting_types.py", "project.py", "mcp_inbox.py", "processes.py", "grading.py", "stage.py", "providers.py", "language.py", "lanes.py", "arch_meeting_ui", "AGENTS.md", "agents"]
 
 [tool.hatch.build.targets.sdist]
 exclude = [".em-browser", ".venv", "__pycache__", "uv.lock"]

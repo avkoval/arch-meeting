@@ -20,6 +20,7 @@ import importlib.metadata
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -34,6 +35,7 @@ from urllib.parse import quote
 import yaml
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
+import capture as cap
 import diagrams
 import stage
 import mcp_inbox
@@ -1456,9 +1458,14 @@ def recording_folder() -> str | None:
 def _log_events(ws: Path, events: list[dict], who: str = "people") -> None:
     words = {"agent/process-started": "агента запущено", "agent/process-stopped": "агента зупинено",
              "agent/paused": "агент на паузі", "agent/resumed": "агента увімкнено",
-             "listening/started": "слухання запущено", "listening/stopped": "слухання зупинено"}
+             "listening/started": "слухання запущено", "listening/stopped": "слухання зупинено",
+             "capture/window-chosen": "вибрано вікно зустрічі", "capture/started": "стежу за вікном зустрічі",
+             "capture/stopped": "не стежу за вікном зустрічі", "screen/captured": "знімок екрана"}
     for e in events:
         extra = {"agent/process-started": f" (pid {e.get('pid')})",
+                 "capture/window-chosen": f" «{e.get('title')}»", "capture/started": f" кожні {e.get('every_s')} с",
+                 "capture/stopped": f": {e['panel']}" if e.get("panel") else f" (знімків: {e.get('frames')})",
+                 "screen/captured": f" {e.get('frame')}",
                  "listening/started": f" ({e.get('mode')}, з рядка {e.get('since')})",
                  "listening/stopped": f" (рядок {e.get('last_line')}, запис {'зупинено' if e.get('recording') == 'stopped' else 'триває'})"}
         append_jsonl(ws / "log.jsonl", {"at": now(), "who": who, "text": words.get(e["type"], e["type"])
@@ -1841,6 +1848,129 @@ def run_listen_process(ws: Path, mode: str) -> int:
     return 0
 
 
+# --- screen capture (chapter capture) -------------------------------------------------------------------------------
+
+def capture_settings(ws: Path) -> dict:
+    """capture.command and capture.every_s of the linked project's settings."""
+    folder = project_of(ws, read_yaml(ws / "board.yaml", {}) or None)
+    try:
+        c = pj.read_settings(Path(folder)).get("capture") if folder else None
+    except DomainError:
+        c = None
+    return c if isinstance(c, dict) else {}
+
+
+def capture_frames(ws: Path) -> dict[str, dict]:
+    return cap.frames(read_jsonl(ws / cap.LOG))
+
+
+def choose_window(ws: Path, client: str | None = None) -> list[dict]:
+    state = {"xdotool": bool(shutil.which("xdotool"))}
+    cap.decide_choose(state, {"client": client})          # refusals before the host is asked to click
+    events = cap.decide_choose(state, {"client": client, "picked": cap.pick_window()})
+    cap.write_window(ws, events[0])
+    events[0]["written_to"] = cap.WINDOW
+    _log_events(ws, events)
+    return events
+
+
+def shoot_screen(ws: Path, client: str | None = None, at: str | None = None) -> list[dict]:
+    template = capture_settings(ws).get("command") or cap.COMMANDS[cap.os_name()]
+    with state_lock(ws):                 # the capture process numbers frames too
+        events = cap.decide_shoot({"window": cap.read_window(ws).get("window"),
+                                   "last_frame": cap.last_number(capture_frames(ws)),
+                                   "line": len(read_transcript(ws)), "command": template},
+                                  {"at": at or now(), "client": client})
+        e = events[0]
+        (ws / cap.FOLDER).mkdir(exist_ok=True)
+        cap.shoot(shlex.split(e["command"]), ws, ws / e["file"])
+        append_jsonl(ws / cap.LOG, e)
+    _log_events(ws, events)
+    return events
+
+
+def start_capture(ws: Path, every_s: int | None = None, client: str | None = None) -> list[dict]:
+    snap = px.snapshot(ws, "capture")
+    events = cap.decide_start({"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"],
+                               "window": cap.read_window(ws).get("window")},
+                              {"every_s": every_s or capture_settings(ws).get("every_s"), "client": client})
+    rec = px.spawn(ws, "capture", ["capture", str(ws), "--run", "--every", str(events[0]["every_s"])])
+    events[0].update(pid=rec["pid"], pid_file=str(px.paths(ws, "capture")["pid"].relative_to(ws)))
+    _log_events(ws, events)
+    return events
+
+
+def stop_capture(ws: Path, client: str | None = None) -> list[dict]:
+    snap = px.snapshot(ws, "capture")
+    events = cap.decide_stop({"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"],
+                              "last_frame": cap.last_number(capture_frames(ws))}, {"client": client})
+    px.terminate(ws, "capture")
+    _log_events(ws, events)
+    return events
+
+
+def capture_tick(ws: Path, window: str, template: str, at: str | None = None) -> list[dict]:
+    """One shot of the capture process: taken into .arch-meeting/ (the board does not redraw for it), kept in
+    screens/ only when decide_tick says so."""
+    tmp = state_dir(ws) / "capture-tick.png"
+    cap.shoot(cap.argv(template, window, str(tmp)), ws, tmp)
+    with state_lock(ws):
+        fr = capture_frames(ws)
+        last = list(fr.values())[-1] if fr else None
+        old = ws / last["file"] if last else None
+        events = cap.decide_tick({"last": last, "last_frame": cap.last_number(fr)},
+                                 {"at": at or now(), "line": len(read_transcript(ws)),
+                                  "changed": cap.changed_share(tmp, old) if old and old.is_file() else 1.0})
+        for e in events:
+            if e["type"] == "screen/captured":
+                (ws / cap.FOLDER).mkdir(exist_ok=True)
+                tmp.replace(ws / e["file"])
+                if e.get("replaced") and old != ws / e["file"]:
+                    old.unlink(missing_ok=True)
+            if e["type"].startswith("screen/"):
+                append_jsonl(ws / cap.LOG, e)
+    tmp.unlink(missing_ok=True)
+    return events
+
+
+def run_capture_process(ws: Path, every_s: int) -> int:
+    """`arch-meeting capture WS --run`: the capture process itself; ends by itself when the window is gone."""
+    snap = px.snapshot(ws, "capture")
+    if snap["alive"] and snap["record"]["pid"] != os.getpid():
+        print(f"conflict: capture already runs (pid {snap['record']['pid']})", file=sys.stderr)
+        return 1
+    window = cap.read_window(ws)
+    template = capture_settings(ws).get("command") or cap.COMMANDS[cap.os_name()]
+    px.claim(ws, "capture", every_s=every_s)
+    status = {"state": "capturing", "every_s": every_s, "window": window.get("window"), "error": None}
+    px.write_status(ws, "capture", status)
+
+    def end(*_):
+        raise SystemExit(0)
+
+    signal.signal(signal.SIGTERM, end)
+    signal.signal(signal.SIGINT, end)
+    print(f"capture: pid {os.getpid()}, window {window.get('window')} «{window.get('title')}», every {every_s} s",
+          flush=True)
+    try:
+        while True:
+            if cap.window_title(window["window"]) is None:
+                events = cap.decide_stop({}, {"reason": "window gone"})
+                status["error"] = events[0]["panel"]
+                _log_events(ws, events, "capture")
+                break
+            try:
+                capture_tick(ws, window["window"], template)
+            except DomainError as exc:
+                print(f"capture: {exc}", flush=True)
+            time.sleep(every_s)
+    finally:
+        px.write_status(ws, "capture", {**status, "state": "stopped"})
+        px.release(ws, "capture")
+        print(f"capture: {status['error'] or 'stopped'}", flush=True)      # the last line is the panel's reason
+    return 0
+
+
 # --- server ------------------------------------------------------------------------------------------------------
 
 def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, project: Path | None = None,
@@ -1894,6 +2024,9 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
             data["agent"]["error"] = startup["msg"]
         data["listen"] = {**px.listening_view(px.snapshot(ws, "listen")),
                           "available": bool(shutil.which("voice-to-clip"))}
+        data["capture"] = {**cap.view(cap.read_window(ws), px.snapshot(ws, "capture"),
+                                      cap.last_number(capture_frames(ws))),
+                           "available": bool(shutil.which("xdotool"))}
         data["pending"] = agent.pending()
         who, rmodel = pv.reviewer(agent.provider, agent.settings)
         data["review"] = {"label": pv.review_label(who, rmodel), "available": pv.installed(who),
@@ -2169,13 +2302,19 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                    "record": lambda: start_listening(ws, "record", client),
                    "unlisten": lambda: stop_listening(ws, False, client),
                    "stoprecord": lambda: stop_listening(ws, True, client),
+                   "capture-choose": lambda: choose_window(ws, client),
+                   "capture-shot": lambda: shoot_screen(ws, client),
+                   "capture-start": lambda: start_capture(ws, None, client),
+                   "capture-stop": lambda: stop_capture(ws, client),
                    "agent-start": lambda: start_agent(ws, "host", client, model, sources, project, settings),
                    "agent-kill": lambda: stop_agent(ws, client),
                    "agent-on": lambda: set_agent_paused(ws, False, client),
                    "agent-off": lambda: set_agent_paused(ws, True, client)}
         if what in actions:
             try:
-                await asyncio.to_thread(actions[what])
+                events = await asyncio.to_thread(actions[what])
+                if what == "capture-choose":         # replaces the «click the window» hint
+                    msg = f"Вибрано вікно «{events[0]['title']}»"
             except DomainError as exc:
                 msg = str(exc)
         elif what in ("lanes-one", "lanes-two"):
@@ -2322,7 +2461,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
 
     async def watcher():
         async for _changes in awatch(ws, watch_filter=lambda _c, p: (f"/{STATE}/" not in p
-                                                                     or p.endswith((".status.json", ".pid")))
+                                                                     or p.endswith((".status.json", ".pid", "/capture.yaml")))
                                      and not p.endswith(("~", ".swp", "#")) and "/.#" not in p):
             bump()
 
@@ -2409,6 +2548,32 @@ def listen_command(ws: Path, args) -> int:
             print(f"listen: {view['listening']}" + (f"  pid {view['pid']}" if view["pid"] else "")
                   + (f"  line {view['cursor']}" if view["cursor"] else "")
                   + (f"  last: {view['last']}" if view["last"] else "") + f"  log {px.paths(ws, 'listen')['log']}")
+            return 0
+    except DomainError as exc:
+        print(f"ERROR {exc}", file=sys.stderr)
+        return 1
+    _print_events(events)
+    return 0
+
+
+def capture_command(ws: Path, args) -> int:
+    if args.run:
+        return run_capture_process(ws, args.every)
+    try:
+        if args.choose:
+            print("Клацніть на вікні зустрічі…", file=sys.stderr)
+            events = choose_window(ws)
+        elif args.shot:
+            events = shoot_screen(ws)
+        elif args.start:
+            events = start_capture(ws, args.every)
+        elif args.stop:
+            events = stop_capture(ws)
+        else:
+            view = cap.view(cap.read_window(ws), px.snapshot(ws, "capture"), cap.last_number(capture_frames(ws)))
+            print(f"capture: {view['state']}" + (f"  pid {view['pid']}" if view["pid"] else "")
+                  + f"  frames {view['frames']}" + (f"  ({view['error']})" if view["error"] else "")
+                  + f"  log {px.paths(ws, 'capture')['log']}")
             return 0
     except DomainError as exc:
         print(f"ERROR {exc}", file=sys.stderr)
@@ -2738,6 +2903,17 @@ def main(argv: list[str] | None = None) -> int:
     act.add_argument("--run", action="store_true", help="the process itself (started by --attach or --record)")
     li.add_argument("--stop-recording", action="store_true", help="with --stop: end the recording too")
     li.add_argument("--mode", default="attach", choices=["attach", "record"], help=argparse.SUPPRESS)
+    cp = sub.add_parser("capture", help="screenshots of the meeting window for the agent: choose, shot, start, stop")
+    cp.add_argument("workspace", type=Path)
+    act = cp.add_mutually_exclusive_group(required=True)
+    act.add_argument("--choose", action="store_true", help="click the meeting window once (Google Meet, Slack, …)")
+    act.add_argument("--shot", action="store_true", help="one screenshot now")
+    act.add_argument("--start", action="store_true", help="a screenshot every few seconds, kept when the window changed")
+    act.add_argument("--stop", action="store_true")
+    act.add_argument("--status", action="store_true")
+    act.add_argument("--run", action="store_true", help="the process itself (started by --start)")
+    cp.add_argument("--every", type=int, help="with --start: seconds between shots (default: capture.every_s of the "
+                                              "project settings, else 5)")
     c = sub.add_parser("check", help="render every diagram; exit 1 on errors")
     c.add_argument("workspace", type=Path)
     a = sub.add_parser("ask", help="queue a request for the agent of the board")
@@ -2918,6 +3094,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.cmd == "listen":
         return listen_command(ws, args)
+    if args.cmd == "capture":
+        return capture_command(ws, args)
     board = read_yaml(ws / "board.yaml", {})
     try:
         project = pj.find_project(ws, args.project, board if isinstance(board, dict) else {})

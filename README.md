@@ -29,7 +29,9 @@ The tools needed on `PATH`:
 - `plantuml`, `d2`, `dot` (Graphviz), `drawio` — diagram renderers, as for em-browser;
 - `claude` — [Claude Code](https://claude.com/claude-code), for the agent (`--no-agent` starts the board without
   starting the agent process);
-- `voice-to-clip` — for following a live meeting (typed requests and `arch-meeting hear` work without it).
+- `voice-to-clip` — for following a live meeting (typed requests and `arch-meeting hear` work without it);
+- `xdotool` and ImageMagick (`import`) — for screenshots of the call window on Linux X11 (`capture.command` in the project
+  settings names another tool, e.g. `maim -i {window} {file}`).
 
 The board's interface and the agent's quick requests are in Ukrainian.
 
@@ -89,6 +91,13 @@ On the page:
   the line this workspace stopped at, or from the first line of a recording new to it. **Записувати і слухати**
   (`--record`) starts a new `voice-to-clip --meeting` recording. **Не слухати** (`--stop`) leaves the recording running;
   **Зупинити запис** (`--stop --stop-recording`) ends it too. `arch-meeting listen WS --status` shows the state.
+- **Екран зустрічі** keeps screenshots of the call window, where shared screens and drawings show up. **Вибрати вікно**
+  (`arch-meeting capture WS --choose`), then a click on the Meet / Slack / Teams / Zoom window, kept in
+  `.arch-meeting/capture.yaml`. **Знімок** (`--shot`) takes one frame; **Стежити за вікном** (`--start [--every 5]`)
+  starts the capture process, which takes a shot every 5 s (`capture.every_s` in the settings) and keeps it only when the
+  window changed; while someone draws, the last frame is replaced until the window has been still for 6 s. **Не
+  стежити** (`--stop`) ends it; a closed window ends it too. Frames: `screens/` and `screens.jsonl` of the workspace,
+  private like the transcript. The agent does not get them yet.
 - **The agent** works with or without listening: without it, it answers the typed requests only. **Запустити агента** /
   **Зупинити агента** (`arch-meeting agent WS --start | --stop`) start and stop its process; a run in progress is
   stopped and its items stay in the inbox. **Пауза** (`--pause` / `--resume`) keeps the process but starts no runs; the

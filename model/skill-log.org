@@ -1,0 +1,9 @@
+#+TITLE: Skill log — where the event-model / es-slice skills did not fit
+
+* 2026-12-21 es-slice: a slice is only partly in this step of the review's implementation order
+- Asked: implement step 1 of review-2026-12-16-screen-capture.org (Linux: choose window, shot, capture process).
+- The skill says: step 6 "the slice must be reported as implemented" by the model check.
+- What happened: choose-capture-window has two macOS scenarios that the review's implementation order puts in step 3.
+  They were left without tests, so the model check reports the slice 3/5 and exits 1 for this step by design.
+- Suggestion: say how to treat a review's implementation order that splits one slice across steps — e.g. allow
+  `--slices` with scenario exclusions, or ask the model to split such a slice into per-platform slices.

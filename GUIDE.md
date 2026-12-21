@@ -32,6 +32,7 @@ On `PATH` you need:
 |---|---|---|
 | `claude` ([Claude Code](https://claude.com/claude-code)), logged in | the agent, document summaries in the index | always (without it the board works, the agent does not) |
 | [`voice-to-clip`](https://github.com/avkoval/voice-to-clip) | transcribing the call | following a live call |
+| `xdotool`, ImageMagick (`import`) | screenshots of the call window | capturing shared screens on Linux X11 |
 | `glab` / `gh` / `jira`, logged in | reading tickets | the project's tracker is GitLab / GitHub / Jira and you use the CLI |
 | `plantuml`, `d2`, `dot`, `drawio` | diagrams | architecture meetings |
 | `pandoc` | reading `.docx` documents into the index | the project has `.docx` |
@@ -205,6 +206,11 @@ In the agent panel, check the **Проєкт** card: the tracker without an erro
 - **Start listening.** **Записувати і слухати** starts `voice-to-clip --meeting` and follows it; if you already started
   the recording yourself, use **Слухати поточний запис**. "Me" is your microphone, "Them" is the call's audio. The same
   from a terminal: `arch-meeting listen WS --record | --attach | --stop | --status`.
+- **Capture the call window.** In **Екран зустрічі**, **Вибрати вікно** and click the call's window once. **Знімок**
+  takes one screenshot; **Стежити за вікном** takes one every 5 s and keeps only those where the window changed;
+  **Не стежити** stops. The same from a terminal: `arch-meeting capture WS --choose | --shot | --start | --stop |
+  --status`. Frames stay in `screens/` of the workspace; they are not on the customer stage or in the export. The
+  agent does not read them yet.
 - **The agent and listening are separate processes.** Restarting the board (Ctrl-C, `serve` again) does not stop them;
   the panel shows them again. The agent can run without listening (typed requests only), and listening without the
   agent (lines wait in `transcript.md`; the agent catches up when started). `arch-meeting agent WS --start | --stop |
