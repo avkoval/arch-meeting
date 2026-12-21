@@ -1,0 +1,114 @@
+#+TITLE: Event model review — arch-meeting: screenshots of the call window for the agent
+#+DATE: 2026-12-16
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]]. New chapter =capture= (9 slices, one of them for later). Source: the conversation of
+2026-12-16; the three answers given there are built in. Nothing here is implemented yet.
+
+Approved 2026-12-16
+
+* What changes, in one paragraph
+
+In architecture meetings people draw and show diagrams in their own tools, and the board hears only the talk. The host
+picks the call's window once (Google Meet, Slack, Teams or Zoom — shared screens of every participant appear in it), and
+a capture process takes a screenshot of that window every 5 seconds, keeping only frames that differ from the last
+one. When the window has stopped changing for a few seconds the frame is stable, and the next agent run gets it with
+its time and transcript line; the agent draws what it sees into the variants and cites the frame as a source. A
+«Знімок» button takes one shot by hand. Frames are private like the transcript: never on the stage or in the export.
+No video: the recorder the host already uses (SimpleScreenRecorder, Cap) stays apart.
+
+* Decisions built into the model — approve or change
+
+** ACCEPTED D1 One window, picked once per meeting: the call's window
+
+Web review comment: can I change window during the meeting? sometimes I will need to capture other one . also, in Linux we might think in terms of screen area which current window occupy? the coordinates which we screenshot whatever is there now
+*Recommendation: accept* (answers 1 and 2). A window rather than the screen keeps other windows and notifications out
+and catches every participant's shared screen. On Linux (X11) the host clicks it (=xdotool selectwindow=); on macOS
+the panel lists the open windows, with Meet, Slack, Teams and Zoom first. The choice is kept in
+=.arch-meeting/capture.yaml=.
+Slice: [[file:event-model.yaml::choose-capture-window][choose-capture-window]].
+
+** ACCEPTED D2 Capturing uses the computer's own tools; the settings may name another
+*Recommendation: accept.* Linux X11: =import -window ID FILE= (ImageMagick); macOS: =screencapture -x -l ID FILE=
+(built in). =capture.command= in the project settings (with ={window}= and ={file}=) replaces it, e.g. =maim=, or
+=grim= on Wayland. A missing tool is named with the package to install.
+Slices: [[file:event-model.yaml::take-screenshot][take-screenshot]].
+
+** ACCEPTED D3 A capture process like listening, every 5 s; «Знімок» for one shot by hand
+
+Web review comment: must be UI where we can start/stop/screenshot now
+*Recommendation: accept.* =arch-meeting capture WS --choose | --start [--every 5] | --stop | --shot | --status= and
+the panel buttons «Вибрати вікно», «Стежити за вікном» / «Не стежити», «Знімок». It runs apart from the board and the
+agent, so a board restart does not stop it. A closed window stops it, and the panel says so.
+Slices: [[file:event-model.yaml::start-capture][start-capture]], [[file:event-model.yaml::stop-capture][stop-capture]].
+
+** ACCEPTED D4 Only changed frames are kept; a drawing in progress keeps one frame, replaced until it settles
+*Recommendation: accept.* A shot that differs from the last kept frame by less than 1 % of pixels is dropped. While
+the picture keeps changing, the newest shot replaces the unsettled frame; 6 seconds without change make it stable.
+Frames go to =screens/<date>_<time>.png= with the id =s-N= and the transcript line they were taken after. A manual shot
+is always kept.
+Slice: [[file:event-model.yaml::keep-changed-frames][keep-changed-frames]].
+
+** ACCEPTED D5 The agent gets new stable frames, at most two per run, scaled down; it cites them as sources
+*Recommendation: accept.* The two newest stable frames since the last run, scaled to 1600 px wide, go with the run
+(Claude reads them as files, Codex with =--image=); older ones are named, and the agent opens them when needed. A
+frame goes to the agent once. Items and variant changes cite =s-N= in =sources= next to the transcript lines.
+Slice: [[file:event-model.yaml::agent-sees-frames][agent-sees-frames]].
+
+** ACCEPTED D6 Frames are private and can be deleted
+*Recommendation: accept.* The panel shows the capture state and the latest thumbnails. Frames never reach =/stage=,
+the export or the source bundle. The host deletes a frame (✕); references to it then read «s-6 (видалено)». The agent
+cannot delete frames.
+Slices: [[file:event-model.yaml::show-captured-frames][show-captured-frames]],
+[[file:event-model.yaml::delete-frame][delete-frame]].
+
+** ACCEPTED D7 Attaching a frame to a variant is for later
+*Recommendation: accept* (answer 3). Kept in the model as =later=, so it is not built now.
+Slice: [[file:event-model.yaml::attach-frame-to-variant][attach-frame-to-variant]].
+
+* Open questions
+
+1. [@1]  D5: should every stable frame be sent at once, without waiting for transcript lines, when the window changes DECIDED: yes
+   but nobody speaks (someone draws in silence)? Recommendation: yes, a stable frame counts as an inbox item like a
+   request, within the agent's pace.
+2. [@2]  D3: should capture start by itself with «Записувати і слухати» once a window was chosen in this series? DECIDED: looks good
+   Recommendation: no; the window differs from call to call, and capturing is a separate consent.
+3. [@3]  D6: should the frames be removed after the meeting notes are written, to keep customer screens off the disk? DECIDED: ok keep no problem, its local
+   Recommendation: no, keep them with the meeting (they are its history, as answered); deleting one by hand stays.
+
+* Changes after the review (2026-12-16)
+
+- Question 1 (yes): a stable frame is an inbox item like a request; it starts a run within the agent's pace even when
+  nobody speaks. [[file:event-model.yaml::agent-sees-frames][agent-sees-frames]] has the new scenario.
+- Question 2 (as recommended): capture never starts by itself; the host chooses the window and starts it.
+- Question 3: frames stay with the meeting.
+
+* Completeness check
+
+- Window id and title: from =xdotool selectwindow= + =xdotool getwindowname= (Linux), from the window list (macOS).
+- The frame's transcript line: the last line of =transcript.md= when the shot is taken.
+- Changed pixels: computed from the downscaled frame and the last kept one (Pillow, already installed).
+- Frames for the run: =screens.jsonl= (frame, file, at, line, stable, sent_in_run); the run marks what it sent.
+
+Gaps to settle while implementing, not decisions: macOS needs the window id (CGWindowID) — listing windows takes a
+small Swift helper or =GetWindowID= (brew); the first capture asks for the Screen Recording permission. Wayland
+cannot capture another app's window without a portal prompt, so on Wayland =capture.command= is the way.
+
+* Implementation order
+
+1. [@1]  D1–D3 on Linux: choose a window, «Знімок», the capture process. Then D4 (changed frames only).
+2. [@2]  D5 (the agent), D6 (the panel, delete). Release.
+3. [@3]  macOS window listing, tried on the Mac.
+
+* Review checklist
+
+- [X] =choose-capture-window= — new
+- [X] =take-screenshot= — new
+- [X] =start-capture= — new
+- [X] =stop-capture= — new
+- [X] =keep-changed-frames= — new
+- [X] =agent-sees-frames= — new
+- [X] =show-captured-frames= — new
+- [X] =delete-frame= — new
+- [X] =attach-frame-to-variant= — new, for later

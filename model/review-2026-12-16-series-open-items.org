@@ -1,0 +1,147 @@
+#+TITLE: Event model review — arch-meeting: meeting series, carried items, the shared list of open items
+#+DATE: 2026-12-16
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+
+Model: [[file:event-model.yaml]]. New chapter =series= (13 slices). It replaces =start-meeting= of
+[[file:review-2026-12-07-meeting-feedback.org][the 2026-12-07 review]] (D4, accepted but never implemented). Source: the
+conversation of 2026-12-16; the answers given there are built in as decisions. Nothing here is implemented yet.
+
+Approved 2026-12-16
+
+* What changes, in one paragraph
+
+Today one folder is used for meeting after meeting, so a new daily shows last week's blockers, decisions and
+participants. From now on a *series* is one topic or direction (daily, lms, dashboards, acme-arch), and every meeting
+is a new dated workspace in its series folder: =arch-meeting new ~/meetings/daily= creates
+=~/meetings/daily/2026-12-16_10.00/= with the type, project, language and participants of the previous meeting. Items
+still open in earlier meetings of the *same* series come over by themselves; an architecture series also starts from
+the previous meeting's variants, frozen. Series live in a *meetings home* (=~/meetings/=) that keeps a fixed tag list;
+every item is tagged, and one shared list of open items across all series can be searched by tag or text, on the board
+and from the command line. A topic raised on a daily but belonging to architecture reaches the next architecture
+meeting through its tags.
+
+* Decisions built into the model — approve or change
+
+** ACCEPTED D1 A series is one topic; each meeting is a new dated workspace in it
+*Recommendation: accept.* =arch-meeting new SERIES [--type T --project P --tag t --language en --solo] [--serve
+--open]=. The first meeting creates =series.yaml= and needs =--type=; the next ones take type, project, language,
+solo and participants from the previous meeting, and a command-line option wins and updates =series.yaml=. The folder
+is =<date>_<time>= (=-2= when two start in the same minute). =serve SERIES= opens the latest meeting. The project
+folder itself is refused as a series.
+Slice: [[file:event-model.yaml::new-meeting][new-meeting]].
+
+** ACCEPTED D2 =new-meeting= replaces =start-meeting=; series do not have to live inside the project
+
+Web review comment: we might ask in UI when we start the meeting
+*Recommendation: accept.* =start-meeting= put every meeting in =PROJECT/meetings/<date>/=, one list per project. A
+daily often spans projects, and a series is a topic rather than a repository, so the series folder is free:
+=~/meetings/lms/= or =~/dev/lms/meetings/lms/=. The project is linked through =series.yaml=. The refusal to serve the
+project folder itself stays, moved into =new-meeting=. =start-meeting= is removed from the model.
+
+** ACCEPTED D3 A folder already used for several meetings becomes a series with =--adopt=
+*Recommendation: accept.* =arch-meeting new ~/meetings/acme-arch --adopt= moves the folder's content into
+=acme-arch/<date of its first transcript line>/=, after listing the files and asking y/N; refused while the agent or
+listening runs. Without =--adopt=, =new= on such a folder is refused with this command.
+Slice: [[file:event-model.yaml::adopt-meeting-folder][adopt-meeting-folder]].
+
+** ACCEPTED D4 Open items carry over within the series automatically; «Зняти» hides one in this meeting only
+*Recommendation: accept* (answer 1 in the conversation). The list is a view, not a copy: every item still open in an
+earlier meeting of the series, oldest meeting first. An item closed later leaves the list. «Зняти» writes the
+reference to =carried.yaml= of this meeting; the item stays open in the shared list.
+Slices: [[file:event-model.yaml::carry-over-open-items][carry-over-open-items]],
+[[file:event-model.yaml::hide-carried-item][hide-carried-item]].
+
+** ACCEPTED D5 Closing an item anywhere writes the status into the meeting it was said in
+*Recommendation: accept.* «Виконано» / «Знято» on a carried, related or searched item writes the status to that
+meeting's =sections/<id>.yaml= and logs it in both meetings, with where it was closed. One item, one status, no copies.
+The agent still cannot close items.
+Slice: [[file:event-model.yaml::close-item-elsewhere][close-item-elsewhere]].
+
+** ACCEPTED D6 An architecture series starts from the previous meeting's variants, frozen
+*Recommendation: accept* (answer 2). Every variant except rejected ones is copied with =from= and =locked: true=; its
+status is kept and its tab says the date. The agent proposes changes as a new variant based on it, as it does for
+baselines. Other meeting types carry no variants.
+Slice: [[file:event-model.yaml::carry-over-variants][carry-over-variants]].
+
+** ACCEPTED D7 A meetings home with a fixed tag list; every item gets its series' tag and topic tags from the list
+*Recommendation: accept* (answer 3). =arch-meeting home ~/meetings --tag architecture …= writes
+=arch-meetings.yaml=. The host adds tags on the board («+ тег»); the agent tags items only from the list and proposes
+a new tag as advice. The series name is a tag by itself. A series outside any home works, without tags and the shared
+list.
+Slices: [[file:event-model.yaml::create-meetings-home][create-meetings-home]],
+[[file:event-model.yaml::add-home-tag][add-home-tag]], [[file:event-model.yaml::tag-item][tag-item]].
+
+** ACCEPTED D8 The shared list: every open item of every series, by tag or text
+*Recommendation: accept.* The board's tab «Відкрите» has a search box (=#architecture експорт=) and the command
+=arch-meeting items ~/meetings [--tag t] [TEXT] [--closed]= prints the same list, one item per line with its
+reference. Each meeting's tab also shows «З інших серій»: open items of other series that carry this series' topic
+tags.
+Slices: [[file:event-model.yaml::show-open-items][show-open-items]],
+[[file:event-model.yaml::show-related-items][show-related-items]].
+
+** ACCEPTED D9 The agent sees the open items and links to them; the host closes them
+*Recommendation: accept.* Each run's prompt lists the carried and related open items (at most 40, newest first) with
+their references. When the talk says one is done, the agent writes advice with =possible_done= and the board offers
+«Виконано». When a topic comes back, the agent links the open item (=related=) instead of recording it twice.
+Slice: [[file:event-model.yaml::agent-sees-open-items][agent-sees-open-items]].
+
+** ACCEPTED D10 Past meetings of the series open read-only from the board
+*Recommendation: accept.* A «Серія» list at the top of the board (newest first, with each meeting's open count);
+=/meeting/<name>= shows a past meeting without the agent panel and listening, and its items can still be closed. Only
+the meeting opened by =serve= is live.
+Slice: [[file:event-model.yaml::show-series-meetings][show-series-meetings]].
+
+* Open questions
+
+1. [@1]  D4: which sections hold "unsolved work" and are carried over? The model has action-items, actions, blockers, DECIDED: ok
+   open-questions, risks and defects; decisions, remarks, people and tickets stay in their meeting. Should
+   unconfirmed decisions («пропозиція») also come over? Recommendation: no; they are confirmed or dropped in their own
+   meeting.
+2. [@2]  D7: which tags should the home start with? Recommendation: the series names plus a short topic list you give DECIDED: ok
+   once (e.g. =architecture auth export dashboards lms=); more are added on the board as they come up.
+3. [@3]  D3: =~/meetings/acme-arch= on the other computer has several meetings in one folder. Should =--adopt= try to DECIDED: adopt
+   split them by transcript dates, or keep them as one first meeting? Recommendation: one first meeting; splitting
+   transcripts and sections by date is unreliable.
+4. [@4]  D9: should the meeting notes (=summarise-meeting=) also list the items carried in and closed during the DECIDED: yes
+   meeting? Recommendation: yes, a short «Закрито з минулих зустрічей» part.
+
+* Completeness check
+
+- =series.yaml=: =new --type --project --tag --language --solo=; later meetings copy from the previous =board.yaml=.
+- Participants of a new meeting: the previous meeting's =board.yaml= =participants=.
+- Item reference: series folder name + meeting folder name + section id + item id, all existing and immutable.
+- Item tags: the agent's =add_section_item= gains =tags= (from the home's list); the series tag is added on read.
+- =carried.yaml=: hidden references only; the carried list itself is computed from the series' meetings.
+- Carried variants: copied files with =from= and =locked= in =variant.yaml=.
+- Shared list: computed by reading =sections/*.yaml= of every meeting under the home; a cache in
+  =~/meetings/.arch-meeting/items.json= if reading becomes slow (an implementation detail, not a decision).
+- =possible_done=, =related=: new advice fields, written by the agent, read by the board.
+
+Gaps to settle while implementing, not decisions: closing an item in another meeting's folder while that meeting is
+live on another board (the write takes that workspace's state lock); old meetings without tags appear in the shared
+list with their series tag only.
+
+* Implementation order
+
+1. [@1]  D1, D2, D3: series, =new=, =serve SERIES=, =--adopt= — fixes the reported problem by itself.
+2. [@2]  D4, D5, D10: carried items, closing them in their own meeting, the series list.
+3. [@3]  D6: carried variants.
+4. [@4]  D7, D8, D9: the home, tags, the shared list and the agent's use of it. Release 0.13.0 after step 2, 0.14.0
+   after step 4.
+
+* Review checklist
+
+- [X] =create-meetings-home= — new
+- [X] =add-home-tag= — new
+- [X] =new-meeting= — new; replaces =start-meeting=
+- [X] =adopt-meeting-folder= — new
+- [X] =carry-over-open-items= — new
+- [X] =hide-carried-item= — new
+- [X] =close-item-elsewhere= — new
+- [X] =carry-over-variants= — new
+- [X] =tag-item= — new
+- [X] =show-open-items= — new
+- [X] =show-related-items= — new
+- [X] =agent-sees-open-items= — new
+- [X] =show-series-meetings= — new

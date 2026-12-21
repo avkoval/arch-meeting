@@ -113,6 +113,27 @@ glossary:
   prepared baseline: an as-is variant drawn before the meeting from the project index by one agent run
     (arch-meeting prepare WS), every element with its sources; never edited afterwards, the customer's corrections go
     to as-is-live
+  capture window: the window of the call (Google Meet, Slack, Teams, Zoom) the host picks once per meeting; shared
+    screens and everyone's drawing tools show up in it. Kept in .arch-meeting/capture.yaml
+  frame: one screenshot of the capture window in screens/ of the workspace, s-N, stamped with the transcript line it
+    was taken at; private like the transcript
+  stable frame: a frame after which the window has not changed for a few seconds — what the agent gets, so it sees a
+    drawing when it is done, not every step of it
+  capture process: arch-meeting capture WS --start — shoots the capture window every few seconds as its own process,
+    like listening; pid in .arch-meeting/capture.pid
+  meetings home: a folder with arch-meetings.yaml (the fixed tag list) that holds series folders; the shared list of
+    open items covers every series in it
+  series: a folder for one topic or direction (daily, lms, dashboards, acme-arch) with series.yaml (type, project,
+    language, solo, tags) and one dated workspace per meeting (2026-12-16_10.00); open items and architecture
+    variants carry over only within a series
+  item reference: <series>/<meeting>#<section>/<item>, e.g. daily/2026-12-15_10.00#action-items/i-4; stable, because
+    meeting folders and item ids never change
+  open item: a section item with status open in a section that holds unsolved work — action-items, actions,
+    blockers, open-questions, risks, defects
+  carried item: an open item of an earlier meeting of the same series, shown in the new meeting; it stays in the
+    meeting it was said in, and closing it anywhere writes the status there
+  related item: an open item of another series whose tags include one of this series' topic tags
+  tag list: the fixed tags of a meetings home; the agent tags items only from it, the host adds new tags
   source bundle: a ZIP with the export page and the editable diagram sources of the exported variants, with the
     workspace-local files they include (arch-meeting export WS --bundle)
 chapters:
@@ -134,6 +155,8 @@ chapters:
   - {id: solo, title: Solo mode}
   - {id: prepare, title: Preparing the meeting}
   - {id: bundle, title: Diagram sources for the customer}
+  - {id: series, title: Meeting series and open items}
+  - {id: capture, title: Screen capture}
 
 screens:
   board:
@@ -169,6 +192,24 @@ screens:
       }
       @endsalt
 
+  open-items:
+    mockup: |
+      @startsalt
+      {+
+        <b>Щоденна зустріч 16.12</b> | Серія: daily | [2026-12-15] [2026-12-12] …
+        {/ People | Blockers | Decisions | Action items | <b>Відкрите }
+        {
+          "#architecture експорт          " | [Шукати] | [+ тег]
+          <b>З минулих зустрічей (2)
+          {# Сказано | Розділ | Текст | Відповідальний | .
+             12.12 | blockers | Немає доступу до стейджингу | ? | [Виконано] [Знято] [Зняти з цієї]
+             15.12 | action-items | Оновити схему БД | Яніна, до 17.12 | [Виконано] [Знято] [Зняти з цієї] }
+          <b>З інших серій (1)
+          {# Серія | Сказано | Текст | Теги | .
+             acme-arch | 10.12 | Один брокер — одна точка відмови | architecture | [Виконано] [Знято] }
+        }
+      }
+      @endsalt
 slices:
   # ── Board ──────────────────────────────────────────────────────────────────────────────────────────────────────
   - id: load-workspace
@@ -1537,29 +1578,6 @@ slices:
         then: []
 
   # ── Meeting setup (review 2026-12-07) ──────────────────────────────────────────────────────────────────────────
-  - id: start-meeting
-    chapter: meeting-types
-    type: state-change
-    screen: terminal
-    command: meeting/start
-    route: 'arch-meeting start PROJECT --type generic'
-    events: [meeting/started, meeting/type-chosen, meeting/project-linked]
-    gwt:
-      - name: a meeting gets its own folder in the project, named by date and time
-        given: [{type: settings/checked, project: ~/dev/acme}]
-        when: {type: meeting/start, cli: 'arch-meeting start ~/dev/acme --type generic', at: '2026-12-07 12:30'}
-        then: [{type: meeting/started, workspace: ~/dev/acme/meetings/2026-12-07_12.30.arch-meeting},
-               {type: meeting/type-chosen, meeting_type: generic},
-               {type: meeting/project-linked, project: ~/dev/acme}]
-      - name: the folder pattern can be set in the project settings
-        given: [{type: settings/checked, workspace: 'meetings/{date}_{time}.arch-meeting'}]
-        when: {type: meeting/start, at: '2026-12-08 10:00'}
-        then: [{type: meeting/started, workspace: ~/dev/acme/meetings/2026-12-08_10.00.arch-meeting}]
-      - name: serving the project folder itself is refused with the command that starts a meeting
-        given: [{type: settings/checked, project: ~/dev/acme}]
-        when: {type: meeting/start, cli: 'arch-meeting serve ~/dev/acme', workspace_is_project: true}
-        then_error: 'conflict: ~/dev/acme is the project, not a meeting folder (arch-meeting start ~/dev/acme)'
-
   - id: set-participants
     chapter: meeting-types
     type: state-change
@@ -2968,3 +2986,596 @@ slices:
         given: [{type: workspace/variant-loaded, variant: proposal-queue, diagrams: [10-inside.d2, 20-flow.puml]}]
         when: {type: meeting/export-bundle}
         then: [{type: meeting/bundle-exported, readme_says: ['.d2 — D2 (d2)', '.puml — PlantUML (plantuml)']}]
+
+  # ── Meeting series and open items (review 2026-12-16) ─────────────────────────────────────────────────────────────
+  - id: create-meetings-home
+    chapter: series
+    type: state-change
+    screen: terminal
+    command: home/create
+    route: 'arch-meeting home ~/meetings --tag architecture --tag auth --tag export'
+    events: [home/created]
+    gwt:
+      - name: a meetings home is a folder with the fixed tag list for every series in it
+        given: []
+        when: {type: home/create, cli: 'arch-meeting home ~/meetings --tag architecture --tag auth --tag export'}
+        then: [{type: home/created, home: ~/meetings, written_to: ~/meetings/arch-meetings.yaml,
+                tags: [architecture, auth, export]}]
+      - name: a home inside another home is refused
+        given: [{type: home/created, home: ~/meetings}]
+        when: {type: home/create, cli: 'arch-meeting home ~/meetings/lms'}
+        then_error: 'conflict: ~/meetings/lms is inside the meetings home ~/meetings'
+      - name: a tag is one lower-case word or words joined by hyphens
+        given: []
+        when: {type: home/create, tags: [Архітектура вимог]}
+        then_error: 'invalid: a tag is lower-case letters, digits and hyphens (e.g. architecture, data-export)'
+
+  - id: add-home-tag
+    chapter: series
+    type: state-change
+    screen: board
+    command: home/add-tag
+    route: 'board: «+ тег» in Відкрите; arch-meeting home ~/meetings --tag dashboards'
+    events: [home/tag-added]
+    gwt:
+      - name: the host adds a tag to the home's list; every series can use it from now on
+        given: [{type: home/created, home: ~/meetings, tags: [architecture, auth, export]}]
+        when: {type: home/add-tag, tag: dashboards}
+        then: [{type: home/tag-added, tag: dashboards, tags: [architecture, auth, export, dashboards]}]
+      - name: a tag already in the list is refused, ignoring case
+        given: [{type: home/created, tags: [architecture]}]
+        when: {type: home/add-tag, tag: Architecture}
+        then_error: 'conflict: architecture is already in the list'
+      - name: the agent cannot add a tag; it proposes one as advice
+        given: [{type: home/created, tags: [architecture]}]
+        when: {type: home/add-tag, tag: caching, by: agent run 7}
+        then_error: forbidden
+
+  - id: new-meeting
+    chapter: series
+    type: state-change
+    screen: terminal
+    command: meeting/new
+    route: 'arch-meeting new ~/meetings/lms [--type feature --project ~/dev/lms --tag lms] [--serve --open]'
+    events: [series/created, meeting/started, meeting/type-chosen, meeting/project-linked]
+    gwt:
+      - name: the first meeting of a new topic creates the series and its first dated workspace
+        given: [{type: home/created, home: ~/meetings, tags: [architecture, lms, export]}]
+        when: {type: meeting/new, cli: 'arch-meeting new ~/meetings/lms --type feature --project ~/dev/lms --tag lms',
+               at: 2026-12-16 10:00}
+        then:
+          - {type: series/created, series: lms, written_to: ~/meetings/lms/series.yaml, meeting_type: feature,
+             project: ~/dev/lms, language: uk, tags: [lms]}
+          - {type: meeting/started, series: lms, workspace: ~/meetings/lms/2026-12-16_10.00}
+          - {type: meeting/type-chosen, meeting_type: feature}
+          - {type: meeting/project-linked, project: ~/dev/lms}
+      - name: the next meeting of the series takes type, project, language, solo and participants from the previous one
+        given:
+          - {type: series/created, series: daily, meeting_type: daily, project: ~/dev/acme-cms}
+          - {type: meeting/started, series: daily, workspace: ~/meetings/daily/2026-12-15_10.00}
+          - {type: meeting/participants-set, participants: [{name: Олексій Коваль, side: us}, {name: Яніна, side: partner}]}
+        when: {type: meeting/new, cli: 'arch-meeting new ~/meetings/daily', at: 2026-12-16 10:00}
+        then:
+          - {type: meeting/started, series: daily, workspace: ~/meetings/daily/2026-12-16_10.00,
+             from_previous: [type, project, language, solo, participants]}
+          - {type: meeting/type-chosen, meeting_type: daily}
+          - {type: meeting/project-linked, project: ~/dev/acme-cms}
+      - name: an option given on the command line wins over the previous meeting and updates the series
+        given: [{type: series/created, series: daily, meeting_type: daily}]
+        when: {type: meeting/new, cli: 'arch-meeting new ~/meetings/daily --language en'}
+        then: [{type: meeting/started, language: en, series_yaml: 'language: en'}]
+      - name: two meetings started in the same minute get a suffix
+        given: [{type: meeting/started, series: daily, workspace: ~/meetings/daily/2026-12-16_10.00}]
+        when: {type: meeting/new, cli: 'arch-meeting new ~/meetings/daily', at: 2026-12-16 10:00}
+        then: [{type: meeting/started, workspace: ~/meetings/daily/2026-12-16_10.00-2}]
+      - name: serve on a series folder opens its latest meeting
+        given:
+          - {type: meeting/started, series: daily, workspace: ~/meetings/daily/2026-12-15_10.00}
+          - {type: meeting/started, series: daily, workspace: ~/meetings/daily/2026-12-16_10.00}
+        when: {type: meeting/new, cli: 'arch-meeting serve ~/meetings/daily', serve_only: true}
+        then: [{type: meeting/opened, workspace: ~/meetings/daily/2026-12-16_10.00, live: true}]
+      - name: a series outside a meetings home works, without tags and without the shared list
+        given: []
+        when: {type: meeting/new, cli: 'arch-meeting new ~/tmp/spike --type architecture'}
+        then: [{type: series/created, series: spike, home: null, tags: [],
+                note: 'no meetings home above ~/tmp/spike: tags and the shared list are off (arch-meeting home DIR)'}]
+      - name: a folder that is itself one meeting is refused with the command that turns it into a series
+        given: [{type: meeting/started, workspace: ~/meetings/acme-arch, board_yaml: present}]
+        when: {type: meeting/new, cli: 'arch-meeting new ~/meetings/acme-arch'}
+        then_error: 'conflict: ~/meetings/acme-arch is one meeting, not a series (arch-meeting new ~/meetings/acme-arch --adopt)'
+      - name: the project folder itself is refused as a series
+        given: [{type: settings/checked, project: ~/dev/acme}]
+        when: {type: meeting/new, cli: 'arch-meeting new ~/dev/acme'}
+        then_error: 'conflict: ~/dev/acme is the project, not a series (e.g. arch-meeting new ~/meetings/acme --project ~/dev/acme)'
+      - name: a series without a type, and without a previous meeting to take it from, is refused
+        given: []
+        when: {type: meeting/new, cli: 'arch-meeting new ~/meetings/lms'}
+        then_error: 'invalid: a new series needs --type (architecture generic daily feature demo estimate incident)'
+
+  - id: adopt-meeting-folder
+    chapter: series
+    type: state-change
+    screen: terminal
+    command: series/adopt
+    route: 'arch-meeting new ~/meetings/acme-arch --adopt'
+    events: [series/created, meeting/moved]
+    gwt:
+      - name: a folder used for several meetings becomes a series; its content becomes the first dated meeting
+        given: [{type: meeting/started, workspace: ~/meetings/acme-arch, meeting_type: architecture,
+                 first_line_at: 2026-12-10 14:02}]
+        when: {type: series/adopt, cli: 'arch-meeting new ~/meetings/acme-arch --adopt'}
+        then:
+          - {type: series/created, series: acme-arch, meeting_type: architecture}
+          - {type: meeting/moved, from: ~/meetings/acme-arch, to: ~/meetings/acme-arch/2026-12-10_14.02,
+             files: listed, before_moving: asks y/N}
+      - name: a folder with a running agent or listening process is refused until they stop
+        given: [{type: agent/process-started, workspace: ~/meetings/acme-arch}]
+        when: {type: series/adopt, cli: 'arch-meeting new ~/meetings/acme-arch --adopt'}
+        then_error: 'conflict: stop the agent and listening first (arch-meeting agent WS --stop; listen WS --stop)'
+
+  - id: carry-over-open-items
+    chapter: series
+    type: state-view
+    screen: board
+    read_model: carried-items
+    events: [section/item-added, section/item-marked, carried/item-hidden]
+    gt:
+      - name: a new meeting lists every item still open in earlier meetings of its series, oldest meeting first
+        given:
+          - {type: meeting/started, series: daily, workspace: daily/2026-12-12_10.00}
+          - {type: section/item-added, ref: 'daily/2026-12-12_10.00#blockers/i-2', text: Немає доступу до стейджингу,
+             status: open}
+          - {type: meeting/started, series: daily, workspace: daily/2026-12-15_10.00}
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#action-items/i-4', text: Оновити схему БД,
+             owner: Яніна, due: '2026-12-17', status: open}
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#action-items/i-5', text: Надіслати оцінку,
+             status: done}
+          - {type: meeting/started, series: daily, workspace: daily/2026-12-16_10.00}
+        then:
+          tab: «З минулих зустрічей (2)»
+          items:
+            - {ref: 'daily/2026-12-12_10.00#blockers/i-2', said: '12.12', section: blockers}
+            - {ref: 'daily/2026-12-15_10.00#action-items/i-4', said: '15.12', owner: Яніна, due: '2026-12-17'}
+      - name: only sections that hold unsolved work are carried over; decisions and remarks stay in their meeting
+        given:
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#decisions/i-1', status: open}
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#open-questions/i-3', status: open}
+        then: {carried_sections: [action-items, actions, blockers, open-questions, risks, defects],
+               items: ['daily/2026-12-15_10.00#open-questions/i-3']}
+      - name: an item closed later, in any meeting, leaves the list
+        given:
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#action-items/i-4', status: open}
+          - {type: section/item-marked, ref: 'daily/2026-12-15_10.00#action-items/i-4', status: done,
+             in: daily/2026-12-16_10.00}
+        then: {items: []}
+      - name: an item hidden in this meeting stays open everywhere else
+        given:
+          - {type: section/item-added, ref: 'daily/2026-12-12_10.00#blockers/i-2', status: open}
+          - {type: carried/item-hidden, meeting: daily/2026-12-16_10.00, ref: 'daily/2026-12-12_10.00#blockers/i-2'}
+        then: {items: [], hidden: 1, shared_list_status: open}
+      - name: items of other series never come over
+        given:
+          - {type: section/item-added, ref: 'dashboards/2026-12-15_14.00#action-items/i-1', status: open}
+          - {type: meeting/started, series: lms, workspace: lms/2026-12-16_11.00}
+        then: {items: []}
+
+  - id: hide-carried-item
+    chapter: series
+    type: state-change
+    screen: board
+    command: carried/hide
+    route: 'board: «Зняти» on an item in «З минулих зустрічей»'
+    events: [carried/item-hidden, carried/item-shown]
+    gwt:
+      - name: the host takes an item off this meeting's list; its status does not change
+        given: [{type: section/item-added, ref: 'daily/2026-12-12_10.00#blockers/i-2', status: open}]
+        when: {type: carried/hide, ref: 'daily/2026-12-12_10.00#blockers/i-2'}
+        then: [{type: carried/item-hidden, meeting: daily/2026-12-16_10.00,
+                ref: 'daily/2026-12-12_10.00#blockers/i-2', written_to: carried.yaml}]
+      - name: a hidden item can be put back
+        given: [{type: carried/item-hidden, ref: 'daily/2026-12-12_10.00#blockers/i-2'}]
+        when: {type: carried/hide, ref: 'daily/2026-12-12_10.00#blockers/i-2', show: true}
+        then: [{type: carried/item-shown, ref: 'daily/2026-12-12_10.00#blockers/i-2'}]
+      - name: an item that is not on this meeting's list is refused
+        given: []
+        when: {type: carried/hide, ref: 'lms/2026-12-15_11.00#action-items/i-9'}
+        then_error: 'not-found: lms/2026-12-15_11.00#action-items/i-9 is not carried into this meeting'
+
+  - id: close-item-elsewhere
+    chapter: series
+    type: state-change
+    screen: board
+    command: section/mark-item
+    route: 'board: «Виконано» / «Знято» on a carried, related or searched item'
+    events: [section/item-marked]
+    gwt:
+      - name: closing a carried item writes the status into the meeting it was said in, and logs it in both
+        given:
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#action-items/i-4', status: open}
+          - {type: meeting/started, workspace: daily/2026-12-16_10.00}
+        when: {type: section/mark-item, ref: 'daily/2026-12-15_10.00#action-items/i-4', status: done,
+               from: daily/2026-12-16_10.00}
+        then: [{type: section/item-marked, ref: 'daily/2026-12-15_10.00#action-items/i-4', status: done,
+                written_to: daily/2026-12-15_10.00/sections/action-items.yaml, closed_in: daily/2026-12-16_10.00,
+                logged_in: [daily/2026-12-15_10.00, daily/2026-12-16_10.00]}]
+      - name: the agent cannot close an item of another meeting either
+        given: [{type: section/item-added, ref: 'daily/2026-12-15_10.00#action-items/i-4', status: open}]
+        when: {type: section/mark-item, ref: 'daily/2026-12-15_10.00#action-items/i-4', status: done,
+               by: agent run 3}
+        then_error: forbidden
+      - name: a reference to a meeting that is gone is refused
+        given: []
+        when: {type: section/mark-item, ref: 'daily/2026-11-01_10.00#action-items/i-1', status: done}
+        then_error: 'not-found: no meeting daily/2026-11-01_10.00'
+
+  - id: carry-over-variants
+    chapter: series
+    type: automation
+    read_model: series-variants
+    command: variants/carry-over
+    events: [variant/carried-over]
+    gwt:
+      - name: a new meeting of an architecture series starts from the previous meeting's variants, frozen
+        given:
+          - {type: meeting/started, series: acme-arch, workspace: acme-arch/2026-12-10_14.02, meeting_type: architecture}
+          - {type: workspace/variant-loaded, variant: as-is-live, kind: as-is}
+          - {type: workspace/variant-loaded, variant: proposal-queue, kind: proposal, status: preferred}
+          - {type: workspace/variant-loaded, variant: proposal-sync, kind: proposal, status: rejected}
+        when: {type: variants/carry-over, meeting: acme-arch/2026-12-16_14.00}
+        then:
+          - {type: variant/carried-over, variant: as-is-live, from: acme-arch/2026-12-10_14.02, locked: true}
+          - {type: variant/carried-over, variant: proposal-queue, from: acme-arch/2026-12-10_14.02, locked: true,
+             status: preferred, tab_label: 'proposal-queue (10.12)'}
+      - name: a rejected variant stays in its meeting
+        given: [{type: workspace/variant-loaded, variant: proposal-sync, status: rejected}]
+        when: {type: variants/carry-over}
+        then: {carried: [], left: [proposal-sync]}
+      - name: the agent does not edit a carried variant; a change is a new variant based on it
+        given: [{type: variant/carried-over, variant: proposal-queue, locked: true}]
+        when: {type: variant/edit, variant: proposal-queue}
+        then_error: 'locked: carried over from 10.12; propose a new variant based on proposal-queue'
+      - name: other meeting types carry no variants
+        given: [{type: meeting/started, series: daily, meeting_type: daily}]
+        when: {type: variants/carry-over}
+        then: {carried: []}
+
+  - id: tag-item
+    chapter: series
+    type: state-change
+    screen: board
+    command: item/tag
+    route: 'agent: tags on a section item; board: the tag chips of an item'
+    events: [section/item-tagged]
+    gwt:
+      - name: the agent tags an item from the home's list; the series' tags come by themselves
+        given:
+          - {type: home/created, tags: [architecture, auth, export, lms]}
+          - {type: series/created, series: daily, tags: [daily]}
+        when: {type: item/tag, ref: 'daily/2026-12-16_10.00#open-questions/i-2', tags: [architecture, auth],
+               by: agent run 4}
+        then: [{type: section/item-tagged, ref: 'daily/2026-12-16_10.00#open-questions/i-2',
+                tags: [daily, architecture, auth], series_tags: [daily]}]
+      - name: the host changes an item's tags
+        given: [{type: section/item-tagged, ref: 'daily/2026-12-16_10.00#open-questions/i-2', tags: [architecture]}]
+        when: {type: item/tag, ref: 'daily/2026-12-16_10.00#open-questions/i-2', tags: [lms], by: host}
+        then: [{type: section/item-tagged, tags: [daily, lms], by: host}]
+      - name: a tag that is not in the home's list is refused, with the list
+        given: [{type: home/created, tags: [architecture, auth]}]
+        when: {type: item/tag, tags: [arch], by: agent run 4}
+        then_error: 'invalid: arch is not in the tag list (architecture, auth); propose a new tag as advice'
+
+  - id: show-open-items
+    chapter: series
+    type: state-view
+    screen: open-items
+    read_model: open-items
+    route: 'board: tab «Відкрите» — search; arch-meeting items ~/meetings [--tag architecture] [TEXT]'
+    events: [section/item-added, section/item-tagged, section/item-marked]
+    gt:
+      - name: every open item of every series in the home, searchable by tag
+        given:
+          - {type: section/item-tagged, ref: 'daily/2026-12-12_10.00#open-questions/i-2', tags: [daily, architecture],
+             text: 'Чи виносимо пошук в окремий сервіс?', status: open}
+          - {type: section/item-tagged, ref: 'lms/2026-12-15_11.00#action-items/i-3', tags: [lms, export],
+             text: Описати формат експорту оцінок, status: open}
+          - {type: section/item-tagged, ref: 'acme-arch/2026-12-10_14.02#risks/i-1', tags: [acme-arch, architecture],
+             text: Один брокер — одна точка відмови, status: open}
+        then:
+          query: {tag: architecture}
+          items:
+            - {ref: 'acme-arch/2026-12-10_14.02#risks/i-1', series: acme-arch, said: '10.12', age_days: 6}
+            - {ref: 'daily/2026-12-12_10.00#open-questions/i-2', series: daily, said: '12.12', age_days: 4}
+      - name: text search matches the item's text, owner and section, in any case
+        given: [{type: section/item-tagged, ref: 'lms/2026-12-15_11.00#action-items/i-3',
+                 text: Описати формат експорту оцінок, status: open}]
+        then: {query: {text: експорт}, items: ['lms/2026-12-15_11.00#action-items/i-3']}
+      - name: closed and dropped items are left out unless asked for
+        given: [{type: section/item-marked, ref: 'lms/2026-12-15_11.00#action-items/i-3', status: done}]
+        then: {query: {text: експорт}, items: [], with_closed: ['lms/2026-12-15_11.00#action-items/i-3 (done)']}
+      - name: the command line prints the same list, one item per line, with its reference
+        given: [{type: section/item-tagged, ref: 'lms/2026-12-15_11.00#action-items/i-3', tags: [lms, export]}]
+        then: {cli: 'arch-meeting items ~/meetings --tag export',
+               lines: ['lms 15.12  action-items  Описати формат експорту оцінок  [lms export]  lms/2026-12-15_11.00#action-items/i-3']}
+
+  - id: show-related-items
+    chapter: series
+    type: state-view
+    screen: board
+    read_model: related-items
+    events: [series/created, section/item-tagged, section/item-marked]
+    gt:
+      - name: a meeting also shows open items of other series that carry its series' tags
+        given:
+          - {type: series/created, series: acme-arch, tags: [acme-arch, architecture]}
+          - {type: section/item-tagged, ref: 'daily/2026-12-12_10.00#open-questions/i-2', tags: [daily, architecture],
+             status: open}
+          - {type: meeting/started, series: acme-arch, workspace: acme-arch/2026-12-16_14.00}
+        then:
+          tab: «З інших серій (1)»
+          items: [{ref: 'daily/2026-12-12_10.00#open-questions/i-2', series: daily, matched: [architecture]}]
+      - name: a series without topic tags gets no related items
+        given: [{type: series/created, series: daily, tags: [daily]}]
+        then: {items: []}
+
+  - id: agent-sees-open-items
+    chapter: series
+    type: automation
+    read_model: agent-inbox
+    command: agent/run
+    events: [agent/run-started, advice/given]
+    gwt:
+      - name: the prompt lists the carried and related open items with their references
+        given:
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#action-items/i-4', text: Оновити схему БД,
+             status: open}
+          - {type: meeting/started, workspace: daily/2026-12-16_10.00}
+        when: {type: agent/run, items: [t-12]}
+        then: [{type: agent/run-started, prompt_includes: ['open items (close them only through the host):',
+                'daily/2026-12-15_10.00#action-items/i-4 Оновити схему БД (Яніна, до 17.12)'], at_most: 40}]
+      - name: when the talk says an open item is done, the agent says so as advice; the host closes it
+        given:
+          - {type: section/item-added, ref: 'daily/2026-12-15_10.00#action-items/i-4', text: Оновити схему БД}
+          - {type: transcript/lines-received, lines: [{id: t-14, speaker: Them, text: Схему БД я вчора оновила.}]}
+        when: {type: agent/run, items: [t-14]}
+        then: [{type: advice/given, kind: answer, possible_done: 'daily/2026-12-15_10.00#action-items/i-4',
+                sources: [t-14], board_offers: «Виконано»}]
+      - name: a topic raised again is linked to the open item, not recorded twice
+        given:
+          - {type: section/item-tagged, ref: 'daily/2026-12-12_10.00#open-questions/i-2',
+             text: 'Чи виносимо пошук в окремий сервіс?', tags: [architecture], status: open}
+          - {type: transcript/lines-received, lines: [{id: t-30, speaker: Me, text: Повернімося до пошуку окремим сервісом.}]}
+        when: {type: agent/run, items: [t-30]}
+        then: [{type: advice/given, kind: argument, related: ['daily/2026-12-12_10.00#open-questions/i-2'],
+                text: 'Вже піднімали на щоденній 12.12, досі відкрите'}]
+
+  - id: show-series-meetings
+    chapter: series
+    type: state-view
+    screen: board
+    read_model: series-meetings
+    route: 'board: «Серія» list; GET /meeting/<name> opens a past meeting'
+    events: [meeting/started, section/item-added, section/item-marked]
+    gt:
+      - name: the board lists the series' meetings, newest first, with their open items
+        given:
+          - {type: meeting/started, series: daily, workspace: daily/2026-12-12_10.00}
+          - {type: meeting/started, series: daily, workspace: daily/2026-12-15_10.00}
+          - {type: meeting/started, series: daily, workspace: daily/2026-12-16_10.00}
+        then:
+          meetings:
+            - {meeting: 2026-12-16_10.00, live: true}
+            - {meeting: 2026-12-15_10.00, open_items: 1}
+            - {meeting: 2026-12-12_10.00, open_items: 1}
+      - name: a past meeting opens read-only, without the agent and listening; its items can still be closed
+        given: [{type: meeting/started, series: daily, workspace: daily/2026-12-15_10.00}]
+        then: {route: /meeting/2026-12-15_10.00, live: false, agent_panel: hidden, listening: none,
+               item_buttons: [«Виконано», «Знято»], banner: 'Зустріч 15.12 — лише перегляд'}
+
+  # ── Screen capture (review 2026-12-16) ────────────────────────────────────────────────────────────────────────────
+  - id: choose-capture-window
+    chapter: capture
+    type: state-change
+    screen: board
+    command: capture/choose-window
+    route: 'panel: «Вибрати вікно» (then a click on the meeting window); arch-meeting capture WS --choose'
+    events: [capture/window-chosen]
+    gwt:
+      - name: on Linux the host clicks the meeting window once; its id and title are kept
+        given: []
+        when: {type: capture/choose-window, os: linux, picked: {id: '0x4a00007', title: 'Meet – acme-arch – Chromium'}}
+        then: [{type: capture/window-chosen, window: '0x4a00007', title: 'Meet – acme-arch – Chromium',
+                tool: 'xdotool selectwindow', written_to: .arch-meeting/capture.yaml}]
+      - name: on macOS the host picks the window from the list of open windows
+        given: []
+        when: {type: capture/choose-window, os: macos,
+               windows: [{id: 4211, app: Google Chrome, title: 'Meet – acme-arch'}, {id: 977, app: Slack, title: Huddle}],
+               picked: 4211}
+        then: [{type: capture/window-chosen, window: 4211, title: 'Google Chrome — Meet – acme-arch'}]
+      - name: the meeting window is offered first when its title names Meet, Slack, Teams or Zoom
+        given: []
+        when: {type: capture/choose-window, os: macos,
+               windows: [{id: 12, app: Terminal, title: zsh}, {id: 4211, app: Microsoft Teams, title: Architecture call}]}
+        then: {offered_first: 4211}
+      - name: without a capture tool the panel says what to install
+        given: []
+        when: {type: capture/choose-window, os: linux, xdotool: missing}
+        then_error: 'not-found: xdotool not found (pacman -S xdotool), or set capture.command in the project settings'
+      - name: the window is chosen only from this computer
+        given: []
+        when: {type: capture/choose-window, client: 192.0.2.7}
+        then_error: forbidden
+
+  - id: take-screenshot
+    chapter: capture
+    type: state-change
+    screen: board
+    command: capture/shoot
+    route: 'panel: «Знімок»; arch-meeting capture WS --shot'
+    events: [screen/captured]
+    gwt:
+      - name: one shot of the chosen window, stamped with the transcript line it was taken at
+        given:
+          - {type: capture/window-chosen, window: '0x4a00007'}
+          - {type: transcript/lines-received, lines: [t-140]}
+        when: {type: capture/shoot, at: '10:03:12'}
+        then: [{type: screen/captured, frame: s-7, file: screens/2026-12-16_10.03.12.png, line: t-140, by: host,
+                command: 'import -window 0x4a00007 screens/2026-12-16_10.03.12.png'}]
+      - name: a manual shot is kept even when nothing changed on the screen
+        given: [{type: screen/captured, frame: s-7, file: screens/2026-12-16_10.03.12.png}]
+        when: {type: capture/shoot, same_as_last: true}
+        then: [{type: screen/captured, frame: s-8, by: host, stable: true}]
+      - name: the settings may name another capture command
+        given: [{type: settings/checked, capture: {command: 'maim -i {window} {file}'}}]
+        when: {type: capture/shoot}
+        then: [{type: screen/captured, command: 'maim -i 0x4a00007 screens/2026-12-16_10.03.12.png'}]
+      - name: a shot with no window chosen asks for one
+        given: []
+        when: {type: capture/shoot}
+        then_error: 'not-found: no window chosen; use «Вибрати вікно»'
+
+  - id: start-capture
+    chapter: capture
+    type: state-change
+    screen: board
+    command: capture/start
+    route: 'panel: «Стежити за вікном»; arch-meeting capture WS --start [--every 5]'
+    events: [capture/started]
+    gwt:
+      - name: the capture process shoots the chosen window every 5 seconds
+        given: [{type: capture/window-chosen, window: '0x4a00007'}]
+        when: {type: capture/start}
+        then: [{type: capture/started, every_s: 5, pid: 51022, pid_file: .arch-meeting/capture.pid}]
+      - name: the interval comes from the settings or the command line
+        given: [{type: settings/checked, capture: {every_s: 10}}]
+        when: {type: capture/start}
+        then: [{type: capture/started, every_s: 10}]
+      - name: a second capture process for the same workspace is refused
+        given: [{type: capture/started, pid: 51022}]
+        when: {type: capture/start}
+        then_error: 'conflict: capture already runs (pid 51022)'
+      - name: without a chosen window the start asks for one
+        given: []
+        when: {type: capture/start}
+        then_error: 'not-found: no window chosen; use «Вибрати вікно»'
+
+  - id: stop-capture
+    chapter: capture
+    type: state-change
+    screen: board
+    command: capture/stop
+    route: 'panel: «Не стежити»; arch-meeting capture WS --stop'
+    events: [capture/stopped]
+    gwt:
+      - name: the host stops the capture; frames already taken stay
+        given: [{type: capture/started, pid: 51022}, {type: screen/captured, frame: s-9}]
+        when: {type: capture/stop}
+        then: [{type: capture/stopped, by: host, frames: 9}]
+      - name: a closed window stops the capture and the panel says so
+        given: [{type: capture/started, window: '0x4a00007'}]
+        when: {type: capture/stop, reason: window gone}
+        then: [{type: capture/stopped, by: capture, panel: 'вікно зустрічі закрито — виберіть вікно знову'}]
+
+  - id: keep-changed-frames
+    chapter: capture
+    type: automation
+    read_model: capture-frames
+    command: capture/tick
+    events: [screen/captured, screen/frame-stable]
+    gwt:
+      - name: a frame is kept only when the window looks different from the last kept frame
+        given: [{type: screen/captured, frame: s-3, file: screens/2026-12-16_10.01.00.png}]
+        when: {type: capture/tick, at: '10:01:05', changed_pixels: 0.4%}
+        then: [{type: capture/tick-skipped, reason: unchanged, threshold: 1%}]
+      - name: a changed frame is kept and stamped with the transcript line
+        given: [{type: screen/captured, frame: s-3}]
+        when: {type: capture/tick, at: '10:01:10', changed_pixels: 12%, line: t-131}
+        then: [{type: screen/captured, frame: s-4, line: t-131, by: capture, stable: false}]
+      - name: a frame becomes stable when the window has not changed for 6 seconds
+        given: [{type: screen/captured, frame: s-4, at: '10:01:10', stable: false}]
+        when: {type: capture/tick, at: '10:01:16', changed_pixels: 0.2%}
+        then: [{type: screen/frame-stable, frame: s-4}]
+      - name: while someone draws, intermediate frames are replaced, not piled up
+        given: [{type: screen/captured, frame: s-4, stable: false}]
+        when: {type: capture/tick, at: '10:01:15', changed_pixels: 3%}
+        then: [{type: screen/captured, frame: s-4, replaced: true, stable: false}]
+
+  - id: agent-sees-frames
+    chapter: capture
+    type: automation
+    read_model: agent-inbox
+    command: agent/run
+    events: [agent/run-started]
+    gwt:
+      - name: a run gets the new stable frames with their times, at most two, scaled down
+        given:
+          - {type: screen/frame-stable, frame: s-4, file: screens/2026-12-16_10.01.10.png, line: t-131}
+          - {type: screen/frame-stable, frame: s-5, file: screens/2026-12-16_10.02.40.png, line: t-137}
+          - {type: screen/frame-stable, frame: s-6, file: screens/2026-12-16_10.03.12.png, line: t-140}
+        when: {type: agent/run, items: [t-141]}
+        then: [{type: agent/run-started, frames: [s-5, s-6], scaled_to: 1600 px,
+                prompt_includes: ['screen s-6 at 10:03:12 (after t-140): screens/2026-12-16_10.03.12.png'],
+                skipped: [s-4], skipped_note: 'older frames: open them if needed'}]
+      - name: what the agent takes from a frame cites it as a source
+        given: [{type: screen/frame-stable, frame: s-6, line: t-140}]
+        when: {type: section/add-item, section: decisions, text: Черга між API і складом, based_on: [t-140, s-6]}
+        then: [{type: section/item-added, sources: [{line: t-140, who: Me}, {screen: s-6, at: '10:03:12'}]}]
+      - name: a stable frame starts a run by itself when nobody speaks, within the agent's pace
+        given:
+          - {type: agent/run-finished, run: 20, processed_until: 140}
+          - {type: screen/frame-stable, frame: s-7, line: t-140}
+        when: {type: agent/run, items: [s-7], new_lines: 0}
+        then: [{type: agent/run-started, run: 21, frames: [s-7], reason: 'a new picture on the screen'}]
+      - name: a frame is given to the agent once
+        given: [{type: agent/run-started, frames: [s-5, s-6]}]
+        when: {type: agent/run, items: [t-142]}
+        then: [{type: agent/run-started, frames: []}]
+
+  - id: show-captured-frames
+    chapter: capture
+    type: state-view
+    screen: board
+    read_model: capture-frames
+    events: [capture/window-chosen, capture/started, capture/stopped, screen/captured, screen/frame-stable,
+             screen/frame-deleted]
+    gt:
+      - name: the panel shows the capture state and the latest frames as thumbnails
+        given:
+          - {type: capture/window-chosen, title: 'Meet – acme-arch – Chromium'}
+          - {type: capture/started, every_s: 5}
+          - {type: screen/frame-stable, frame: s-6, at: '10:03:12'}
+        then: {state: 'стежить за «Meet – acme-arch – Chromium» кожні 5 с', frames: [{frame: s-6, at: '10:03:12'}],
+               buttons: [«Знімок», «Не стежити»]}
+      - name: frames are private, like the transcript; never on the stage or in the export
+        given: [{type: screen/frame-stable, frame: s-6}]
+        then: {stage: no frames, export: no frames, bundle: no frames}
+
+  - id: delete-frame
+    chapter: capture
+    type: state-change
+    screen: board
+    command: screen/delete
+    route: 'panel: ✕ on a thumbnail'
+    events: [screen/frame-deleted]
+    gwt:
+      - name: the host deletes a frame that should not be kept; the file is removed, references say so
+        given: [{type: screen/frame-stable, frame: s-6, file: screens/2026-12-16_10.03.12.png}]
+        when: {type: screen/delete, frame: s-6}
+        then: [{type: screen/frame-deleted, frame: s-6, file_removed: true, sources_show: 's-6 (видалено)'}]
+      - name: the agent cannot delete a frame
+        given: [{type: screen/frame-stable, frame: s-6}]
+        when: {type: screen/delete, frame: s-6, by: agent run 9}
+        then_error: forbidden
+
+  - id: attach-frame-to-variant
+    chapter: capture
+    type: state-change
+    later: not required now; frames are for the agent and the meeting history (review 2026-12-16 capture, answer 3)
+    screen: board
+    command: screen/attach
+    route: 'panel: «Додати до варіанту» on a thumbnail'
+    events: [variant/figure-attached]
+    gwt:
+      - name: the host attaches a frame to a variant as a figure the customer may see
+        given: [{type: screen/frame-stable, frame: s-6}]
+        when: {type: screen/attach, frame: s-6, variant: proposal-queue}
+        then: [{type: variant/figure-attached, variant: proposal-queue, file: proposal-queue/90-screen-10.03.png}]

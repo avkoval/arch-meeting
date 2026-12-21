@@ -43,6 +43,7 @@ import language as lg
 import lanes as ln
 import project as pj
 import providers as pv
+import series as sr
 from meeting_types import DomainError
 
 HERE = Path(__file__).resolve().parent
@@ -1664,7 +1665,7 @@ def board_set(ws: Path, key: str, value) -> None:
     """One top-level line of board.yaml, keeping the rest of the file as written."""
     path = ws / "board.yaml"
     text = path.read_text(encoding="utf-8") if path.exists() else ""
-    line = f"{key}: {yaml.safe_dump(value, default_flow_style=True).strip().removesuffix('...').strip()}"
+    line = f"{key}: {yaml.safe_dump(value, default_flow_style=True, allow_unicode=True, width=1_000_000).strip().removesuffix('...').strip()}"
     if re.search(rf"(?m)^{key}:.*$", text):
         text = re.sub(rf"(?m)^{key}:.*$", line, text, count=1)
     else:
@@ -2438,6 +2439,39 @@ def serve_banner(ws: Path, settings: dict | None, model: str | None, url: str) -
     return out
 
 
+def new_command(args, ap) -> int:
+    """`arch-meeting new SERIES`: a new dated meeting, or with --adopt the folder's content as the first one."""
+    folder = args.series.expanduser().resolve()
+    try:
+        if args.adopt:
+            plan = sr.adopt_plan(folder)
+            moved = plan[1]
+            print(f"{folder} becomes the series {folder.name}; these move into {moved['to']}:")
+            for name in moved["files"]:
+                print(f"  {name}")
+            if not args.yes and input("move them? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("nothing moved")
+                return 1
+            sr.adopt(folder, plan)
+            print(f"{moved['to']}  (the first meeting of {folder.name}; next: arch-meeting new {folder})")
+            return 0
+        events = sr.new_meeting(folder, {"type": args.type, "project": args.project, "tags": args.tag,
+                                         "language": args.language, "solo": args.solo})
+    except DomainError as exc:
+        ap.error(str(exc))
+    started = next(e for e in events if e["type"] == "meeting/started")
+    kind = next(e for e in events if e["type"] == "meeting/type-chosen")["meeting_type"]
+    for e in events:
+        if e["type"] == "series/created" and e.get("note"):
+            print(f"note  {e['note']}", file=sys.stderr)
+    took = f"; from the previous meeting: {', '.join(started['from_previous'])}" if started.get("from_previous") \
+        else ""
+    print(f"{started['workspace']}  ({kind}, series {started['series']}{took})")
+    if args.serve:
+        return main(["serve", started["workspace"]] + (["--open"] if args.open else []))
+    return 0
+
+
 def setup_command(args) -> int:
     project = args.project.expanduser().resolve()
     if not project.is_dir():
@@ -2731,6 +2765,21 @@ def main(argv: list[str] | None = None) -> int:
     i.add_argument("--project", type=Path, help="the project repository the meeting is about (has its settings)")
     i.add_argument("--language", choices=lg.LANGUAGES, help="the meeting's language (default uk)")
     i.add_argument("--solo", action="store_true", help="one person thinking aloud (architecture meetings only)")
+    h = sub.add_parser("home", help="make a folder the meetings home: its series share one tag list and open items")
+    h.add_argument("home", type=Path)
+    h.add_argument("--tag", action="append", default=[], help="a tag of the fixed list, repeatable (architecture, …)")
+    n = sub.add_parser("new", help="a new meeting of a series: SERIES/<date>_<time>, settings from the previous one")
+    n.add_argument("series", type=Path, help="the topic's folder, e.g. ~/meetings/daily")
+    n.add_argument("--type", choices=list(mt.TYPES), help="meeting type (needed for a new series)")
+    n.add_argument("--project", type=Path, help="the project repository the series is about")
+    n.add_argument("--tag", action="append", default=[], help="a topic tag of the series, from the home's list")
+    n.add_argument("--language", choices=lg.LANGUAGES, help="the meeting's language")
+    n.add_argument("--solo", action="store_true", help="one person thinking aloud (architecture only)")
+    n.add_argument("--adopt", action="store_true", help="turn a folder used for several meetings into a series; its "
+                   "content becomes the first dated meeting")
+    n.add_argument("--yes", action="store_true", help="with --adopt: move without asking")
+    n.add_argument("--serve", action="store_true", help="serve the new meeting")
+    n.add_argument("--open", action="store_true", help="with --serve: open the browser")
     u = sub.add_parser("setup", help="draft or check .arch-meeting-settings.yaml of a project repository")
     u.add_argument("project", type=Path)
     u.add_argument("--agent", action="store_true", help="also ask a headless agent to fill what the scan could not")
@@ -2771,6 +2820,15 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     if args.cmd == "setup":
         return setup_command(args)
+    if args.cmd == "home":
+        try:
+            event = sr.create_home(args.home, args.tag)[0]
+        except DomainError as exc:
+            ap.error(str(exc))
+        print(f"{event['written_to']}  tags: {' '.join(event['tags']) or 'none yet (arch-meeting home DIR --tag t)'}")
+        return 0
+    if args.cmd == "new":
+        return new_command(args, ap)
     if args.cmd == "index":
         project = args.project.expanduser().resolve()
         try:
@@ -2799,6 +2857,13 @@ def main(argv: list[str] | None = None) -> int:
         print(urllib.request.urlopen(req).read().decode().strip())
         return 0
     ws = args.workspace.expanduser().resolve()
+    if args.cmd != "init":
+        try:
+            ws, opened = sr.resolve_workspace(ws)      # a series folder: its latest meeting
+        except DomainError as exc:
+            ap.error(str(exc))
+        if opened and args.cmd == "serve":
+            print(f"series {ws.parent.name}: the latest meeting {ws.name}")
     if args.cmd == "init":
         init_workspace(ws, args.type)
         if args.project:

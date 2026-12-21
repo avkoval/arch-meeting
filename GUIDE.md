@@ -162,12 +162,24 @@ agent panel. The panel shows the age of the index and warns when it is older tha
 ### 2.1 Before the meeting (2 minutes)
 
 ```sh
-arch-meeting init  ~/dev/my-project/meetings/2026-12-08-daily --type daily
-arch-meeting serve ~/dev/my-project/meetings/2026-12-08-daily --open
+arch-meeting home ~/meetings --tag architecture --tag lms        # once: the meetings home and its tag list
+arch-meeting new  ~/meetings/daily --type daily --project ~/dev/my-project   # the first meeting of a topic
+arch-meeting new  ~/meetings/daily --serve --open                # every next meeting of that topic
+arch-meeting serve ~/meetings/daily                              # the latest meeting of the series
 ```
 
-- A workspace is a plain folder; one per meeting. Inside the project (as above) it finds the project by itself;
-  anywhere else, add `--project ~/dev/my-project` to `init` or `serve`.
+- **One series per topic, one workspace per meeting.** A series is a folder for one topic or direction (`daily`,
+  `lms`, `dashboards`); `new` creates `~/meetings/daily/2026-12-16_10.00/` with a clean board. The first meeting needs
+  `--type`; the next ones take the type, project, language, solo and participants from the previous meeting, and an
+  option you give (`--language en`) becomes the series' default (`series.yaml`). `serve`, `export`, `agent` and the
+  other commands accept the series folder and use its latest meeting.
+- **A folder you already used for several meetings** (`~/meetings/acme-arch` with one board for everything) becomes a
+  series with `arch-meeting new ~/meetings/acme-arch --adopt`: its content moves into its first dated meeting after
+  you confirm the list of files; stop its agent and listening first.
+- **The meetings home** (`arch-meeting home DIR --tag …`) keeps the fixed tag list; `--tag` on `new` must come from it.
+  A series outside a home works without tags. The shared list of open items across series comes in the next release.
+- A plain workspace still works: `arch-meeting init WS --type daily` and `serve WS`. Inside the project it finds the
+  project by itself; anywhere else, add `--project ~/dev/my-project`.
 - `--type` picks the board sections and the agent's instructions (table below). You can switch the type later in the
   drop-down at the top of the board; items already written stay.
 - `serve` prints the project, the tracker tools the agent may use, and the MCP address for attaching your own session.

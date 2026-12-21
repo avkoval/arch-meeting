@@ -39,6 +39,11 @@ The board's interface and the agent's quick requests are in Ukrainian.
 arch-meeting setup ~/dev/project [--agent]  # draft .arch-meeting-settings.yaml for a project (once)
 arch-meeting setup ~/dev/project --check [--clone]   # prove folders and tracker; clone code missing here
 arch-meeting index ~/dev/project            # PROJECT/.arch-meeting/index.md, given to every agent run
+arch-meeting home  ~/meetings --tag architecture --tag lms   # once: the meetings home and its fixed tag list
+arch-meeting new   ~/meetings/daily --type daily --project ~/dev/project   # a series per topic; a new dated meeting
+arch-meeting new   ~/meetings/daily --serve --open   # the next meeting: settings from the previous one, clean board
+arch-meeting new   ~/meetings/acme-arch --adopt      # a folder used for several meetings becomes a series
+arch-meeting serve ~/meetings/daily                 # a series folder: its latest meeting
 arch-meeting init  ~/meetings/arch          # empty workspace (if there is none yet)
 arch-meeting init  WS --type daily --project ~/dev/project   # types: architecture generic daily feature demo estimate incident
 arch-meeting check ~/meetings/arch          # render every diagram, list the errors
