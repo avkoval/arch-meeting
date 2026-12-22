@@ -1,4 +1,4 @@
-{% macro figure(d, zid, src, source=True, onstage=None, cls='') %}
+{% macro figure(d, zid, src, source=True, onstage=None, cls='', extra='') %}
       <figure class="fig{% if cls %} {{ cls }}{% endif %}" data-class:zoomed="$zoom == '{{ zid }}'"{% if d.row is defined %} data-style:order="$cmp ? {{ d.row }} : 0"{% endif %}>
         <figcaption>
           <span class="ftitle">{{ d.title }}</span>{% if d.badge %} <span class="c4badge" title="{{ L.c4_title }}">{{ d.badge }}</span>{% endif %}
@@ -15,6 +15,7 @@
             <span class="muted" data-text="$zl > 0 ? Math.round($zl * 100) + '%' : $zl < 0 ? '{{ L.height }}' : '{{ L.whole }}'"></span>
           </span>
           {% if onstage %}<button class="btn ghost sm" title="Показати цю діаграму на екрані для Замовника (/stage)" data-on:click="@post('{{ onstage }}')">На екран</button>{% endif %}
+          {{ extra }}
           <button class="btn ghost sm" data-on:click="$zoom = $zoom == '{{ zid }}' ? '' : '{{ zid }}'"
                   data-text="$zoom == '{{ zid }}' ? '{{ L.close }}' : '{{ L.fullscreen }}'">{{ L.fullscreen }}</button>
         </figcaption>

@@ -26,10 +26,32 @@ const MeetChat = (() => {
     return null;
   }
 
-  async function send(text) {
+  // Google Chat takes a pasted, chosen or dropped file; Meet's own textarea takes none. The box is empty before, so a
+  // send button that comes alive, or a new picture on the page, shows that the file was taken.
+  const pictures = () => document.querySelectorAll('img, canvas, [style*="background-image"]').length;
+  async function attach(el, {name, data}) {
+    if (el.tagName === 'TEXTAREA') return 'цей чат Meet не приймає картинок';
+    if (!data) return 'картинки вже немає на дошці';
+    const file = new File([Uint8Array.from(atob(data), c => c.charCodeAt(0))], name, {type: 'image/png'});
+    const files = () => { const d = new DataTransfer(); d.items.add(file); return d; };
+    const ways = [
+      () => el.dispatchEvent(new ClipboardEvent('paste', {clipboardData: files(), bubbles: true, cancelable: true})),
+      () => { const i = document.querySelector('input[type="file"]'); if (i) { i.files = files().files; i.dispatchEvent(new Event('change', {bubbles: true})); } },
+      () => ['dragenter', 'dragover', 'drop'].forEach(t => el.dispatchEvent(new DragEvent(t, {dataTransfer: files(), bubbles: true, cancelable: true})))];
+    for (const way of ways) {
+      const before = pictures();
+      el.focus(); way();
+      if (await until(() => sendButton(el) || pictures() > before, 5000)) return await until(() => sendButton(el), 25000) ? null : 'картинка не завантажилась; перевірте поле чату';
+    }
+    return 'чат не прийняв картинку';
+  }
+
+  async function send(text, picture) {
     const el = box();
     if (!el) return {error: 'chat box not found'};
     if (content(el)) return {error: 'у полі чату є ваш незакінчений текст'};
+    const refused = picture && await attach(el, picture);
+    if (refused) return {error: refused};
     const before = shown(text);
     el.focus();
     if (el.tagName === 'TEXTAREA') {

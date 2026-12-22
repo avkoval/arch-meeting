@@ -7,7 +7,7 @@
   chrome.runtime.onMessage.addListener((m, _sender, reply) => {
     if (!MeetChat.box()) return false;                                         // another frame may have it
     if (m.do === 'state') reply('available');
-    else if (m.do === 'send') { MeetChat.send(m.text).then(reply); return true; }
+    else if (m.do === 'send') { MeetChat.send(m.text, m.picture).then(reply); return true; }
     return false;
   });
 })();

@@ -165,3 +165,4 @@ textarea { width: 100%; border: 1px solid var(--line); border-radius: 7px; paddi
 .meetwait { position: fixed; right: 18px; bottom: 18px; width: min(520px, 90vw); z-index: 110; background: var(--panel); border: 2px solid var(--warn); border-radius: 8px; padding: 6px 10px; }
 .meetwait .row { justify-content: space-between; align-items: center; flex-wrap: nowrap; }
 .meetkinds label { display: inline-block; margin-right: 10px; }
+.meetpic { display: block; max-width: 100%; max-height: 45vh; margin: 0 auto 8px; background: #fff; border: 1px solid var(--line); }

@@ -1,4 +1,4 @@
-{% from "_figure.html" import figure %}{% from "_section.html" import section_items %}
+{% from "_figure.html" import figure %}{% from "_section.html" import section_items, meet_button %}
 <main id="panels" class="panels" data-class:compare="$cmp">
   {% if not variants and not sections %}<p class="empty">У робочій папці ще немає варіантів (variants/&lt;id&gt;/variant.yaml).</p>{% endif %}
   {% for v in variants %}
@@ -20,7 +20,7 @@
     <div class="figs">
       {% for d in v.diagrams %}
       {% set zid = v.id ~ '/' ~ d.file %}
-      {{ figure(d, zid, '/svg/' ~ d.key ~ '.svg', onstage='/stage/select/variant/' ~ v.id ~ '/' ~ d.file|urlencode) }}
+      {{ figure(d, zid, '/svg/' ~ d.key ~ '.svg', onstage='/stage/select/variant/' ~ v.id ~ '/' ~ d.file|urlencode, extra=meet_button(meet, zid) if d.ok else '') }}
       {% endfor %}
       {% if not v.diagrams %}<p class="empty">Діаграм ще немає.</p>{% endif %}
     </div>

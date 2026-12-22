@@ -325,12 +325,23 @@ your side, so think twice before choosing them.
   with the button.
 - Changing the kinds starts anew: everything on the board at that moment counts as old.
 
+**Diagrams and screen frames** have the same button. The window shows the picture; a diagram goes as a PNG (2000 px on the
+longer side) with its title, which you can edit.
+
+- Only continuous chat takes pictures (see the table). In Meet's own chat the board says so and sends nothing.
+- Google warns that people outside the organiser's organisation may not see a picture in the chat. For the customer, **На екран**
+  with the shared `/stage` page is the sure way.
+- A term from `agent.forbidden_terms` anywhere in the diagram's source stops it, not only in the title.
+- A screen frame can show more than you meant (notifications, other windows): look at it before you press **Надіслати**.
+- Pictures never go automatically.
+
 **Two kinds of chat.** Meet uses one or the other, and the extension works with both:
 
 | | In-call messages | Continuous chat |
 |---|---|---|
 | Usual for | a call started on the spot | a call from a Google Calendar event |
 | How to tell | the panel is called «In-call messages» | «Meeting messages are synced with a Google Chat conversation» |
+| Pictures | no | yes |
 | After the call | the messages are gone | they **stay** in Google Chat for the internal guests of the invite |
 
 **What the extension may do.** It talks only to the board on this computer (`127.0.0.1`), and only with the pairing code. The
@@ -343,7 +354,7 @@ accepts messages for the chat only from its own page on this computer; the agent
 Meet tab. The files in `extension/chat.js` know Google's page by its labels in English and Ukrainian; when Google changes the
 page, or Meet runs in another language, sending may stop with «chat box not found», and copying the text by hand still works.
 
-Not there yet: pictures, and a tested Firefox version.
+Not there yet: a tested Firefox version.
 
 ## 3. After the meeting
 

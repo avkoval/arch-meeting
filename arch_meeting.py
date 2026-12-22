@@ -2040,12 +2040,28 @@ def meet_cancel(ws: Path, message: str) -> list[dict]:
 
 
 def meet_preview(ws: Path, ref: str) -> dict:
-    data = load(ws)
-    section, item = meet.find(data, ref)
-    return {"text": meet.text_of(section, item, data["language"]), "picture": None}
+    return meet.preview(load(ws), capture_frames(ws), ref)
 
 
-def meet_send(ws: Path, command: dict) -> list[dict]:
+def meet_picture(ws: Path, body: bytes) -> str:
+    """The PNG the board's page made of a diagram, kept until it is sent; its name is its content's."""
+    if len(body) > meet.MAX_PICTURE or not body.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise DomainError("invalid", f"картинка має бути PNG до {meet.MAX_PICTURE // 1_000_000} МБ")
+    folder = state_dir(ws) / "meet"
+    folder.mkdir(exist_ok=True)
+    name = f"{hashlib.sha1(body).hexdigest()[:16]}.png"
+    (folder / name).write_bytes(body)
+    return name
+
+
+def meet_send(ws: Path, command: dict, png: str = "") -> list[dict]:
+    """The picture is what the preview of this item says, never a path from the page; `png` names the diagram's PNG."""
+    seen = meet_preview(ws, command["item"])
+    if seen["picture"]:
+        file = seen["source"].get("file") or (f"{STATE}/meet/{png}" if re.fullmatch(r"[0-9a-f]{16}\.png", png) else "")
+        if not file or not (ws / file).is_file():
+            raise DomainError("not-found", "картинку не підготовлено; відкрийте перегляд ще раз")
+        command = {**command, "picture": seen["picture"], "file": file, "says": seen["source"].get("says")}
     with state_lock(ws):
         return meet_append(ws, meet.decide_send({**meet_state(ws), "terms": forbidden_terms(ws)},
                                                 {**command, "at": now()}))
@@ -2069,7 +2085,14 @@ def meet_extension(ws: Path, body: dict) -> tuple[dict, list[dict]]:
                                                                 "meeting_code": state["link"]["meeting_code"]}))
             events += taken
             m = m if taken else None
-    return {"message": {"id": m["message"], "text": m["text"]} if m else None}, events
+    if not m:
+        return {"message": None}, events
+    message = {"id": m["message"], "text": m["text"]}
+    if m.get("picture"):                 # a file deleted meanwhile: the extension reports that it got no picture
+        with contextlib.suppress(OSError):
+            message["picture"] = {"name": m["picture"], "data": ""}
+            message["picture"]["data"] = base64.b64encode((ws / m["file"]).read_bytes()).decode()
+    return {"message": message}, events
 
 
 def meet_overdue(ws: Path, silent_s: float) -> list[dict]:
@@ -2702,16 +2725,29 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
             elif "ref" in pp:
                 seen = await asyncio.to_thread(meet_preview, ws, pp["ref"])
                 sent = any(m["item"] == pp["ref"] and m["status"] == "sent" for m in meet_state(ws)["messages"].values())
-                out = {"meetitem": pp["ref"], "meettext": seen["text"], "meetsent": sent, "meeterr": ""}
+                src = seen.get("source") or {}
+                out = {"meetitem": pp["ref"], "meettext": seen["text"], "meetsent": sent, "meeterr": "", "meetpng": "",
+                       "meetwarn": seen.get("warning", ""), "meetpic": f"/svg/{src['svg']}.svg" if "svg" in src else
+                       f"/screen/{pp['ref']}.png" if "file" in src else ""}
             else:
                 s = await read_signals(request) or {}
                 await asyncio.to_thread(meet_send, ws, {"item": str(s.get("meetitem") or ""), "text": s.get("meettext"),
-                                                        "again": bool(s.get("meetsent"))})
-                out = {"meetitem": ""}
+                                                        "again": bool(s.get("meetsent"))}, str(s.get("meetpng") or ""))
+                out = {"meetitem": "", "meetpic": "", "meetpng": ""}
         except DomainError as exc:
             out = {"meeterr": exc.message} if request.url.path == "/meet/send" else {"flash": str(exc)}
         bump()
         return DatastarResponse(SSE.patch_signals(out) if out else [])
+
+    async def meet_png(request: Request):
+        if not own_page(request):
+            return Response(status_code=403)
+        if int(request.headers.get("content-length") or meet.MAX_PICTURE + 1) > meet.MAX_PICTURE:
+            return Response("too big", status_code=413)
+        try:
+            return Response(await asyncio.to_thread(meet_picture, ws, await request.body()))
+        except DomainError as exc:
+            return Response(exc.message, status_code=400)
 
     async def meet_tab(request: Request):
         """The browser extension: its background page asks every second or so while the host is in a call."""
@@ -2784,6 +2820,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
               Route("/meet/kind/{kind}/{add}", meet_host, methods=["POST"]),
               Route("/meet/cancel/{message}", meet_host, methods=["POST"]),
               Route("/meet/preview/{ref:path}", meet_host, methods=["POST"]),
+              Route("/meet/picture", meet_png, methods=["POST"]),
               Route("/meet/send", meet_host, methods=["POST"]), Route("/meet/extension", meet_tab, methods=["POST"]),
               Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])]
     app = Starlette(routes=routes, lifespan=lifespan)

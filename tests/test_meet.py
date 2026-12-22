@@ -1,11 +1,14 @@
-"""Chapter `meet` (review 2026-12-22-meet-chat), steps 2 and 3: the switch, the linked call, the preview, the button,
-the delivery, the marks on the items, automatic sending and «Не надсилати» — text only."""
+"""Chapter `meet` (review 2026-12-22-meet-chat), steps 2–4: the switch, the linked call, the preview, the button,
+the delivery, the marks on the items, automatic sending and «Не надсилати»; step 4: diagrams and screen frames as pictures."""
 
+import base64
+import io
 import json
 import re
 
 import pytest
 import yaml
+from PIL import Image
 from starlette.testclient import TestClient
 
 import arch_meeting
@@ -175,6 +178,43 @@ def test_advice_without_an_id_gets_a_stable_one_and_an_unknown_item_is_refused(w
     refused("not-found", arch_meeting.meet_preview, ws, "decisions/i-99")
 
 
+def png(size=(4, 4)) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, "white").save(out, "PNG")
+    return out.getvalue()
+
+
+def with_pictures(ws, source="# title: Черга і склад\na -> b\n"):
+    """A board with one diagram and one screen frame."""
+    board(ws, [{"id": "a-12", "kind": "question", "text": QUESTION}])
+    v = ws / "variants" / "proposal-queue"
+    v.mkdir(parents=True)
+    (v / "variant.yaml").write_text("id: proposal-queue\ntitle: Черга\nkind: proposal\n")
+    (v / "10-inside.d2").write_text(source)
+    (ws / "screens").mkdir()
+    (ws / "screens" / "2026-12-22_10.03.12.png").write_bytes(png())
+    (ws / "screens.jsonl").write_text("".join(json.dumps({"frame": "s-6", **e}) + "\n" for e in (
+        {"type": "screen/captured", "file": "screens/2026-12-22_10.03.12.png", "at": "2026-12-22 10:03:12", "line": 1},
+        {"type": "screen/frame-stable"})))
+
+
+@scenario("preview-meet-message", "a diagram is offered as a PNG with its title")
+def test_preview_diagram(ws):
+    with_pictures(ws)
+    seen = arch_meeting.meet_preview(ws, "proposal-queue/10-inside.d2")
+    assert (seen["text"], seen["picture"]) == ("Черга і склад", "10-inside.png") and "warning" not in seen
+
+
+@scenario("preview-meet-message", "a screen frame is private, so the preview warns before it is sent")
+def test_preview_frame(ws):
+    with_pictures(ws)
+    seen = arch_meeting.meet_preview(ws, "s-6")
+    assert (seen["text"], seen["picture"], seen["warning"]) == (
+        "Екран 10:03", "s-6.png", "знімок екрана може містити зайве; перегляньте його")
+    arch_meeting.delete_frame(ws, "s-6")
+    refused("not-found", arch_meeting.meet_preview, ws, "s-6")
+
+
 # --- send-to-meet -----------------------------------------------------------------------------------------------------
 
 @scenario("send-to-meet", "the host sends an advice item as previewed")
@@ -193,6 +233,37 @@ def test_send_edited(ws):
     [e] = arch_meeting.meet_send(ws, {"item": "a-12", "text": "Денисе, чи потрібна черга одразу?"})
     assert e["text"] == "Денисе, чи потрібна черга одразу?"
     assert (ws / "advice.yaml").read_text() == before
+
+
+@scenario("send-to-meet", "a diagram goes with its picture")
+def test_send_diagram(ws):
+    with_pictures(ws)
+    arch_meeting.meet_set_sending(ws, {"enabled": True})
+    arch_meeting.meet_append(ws, [LINKED])
+    ref = "proposal-queue/10-inside.d2"
+    refused("not-found", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга і склад"})
+    refused("not-found", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга і склад"}, "../../board.yaml")
+    [e] = arch_meeting.meet_send(ws, {"item": ref, "text": "Черга і склад"}, arch_meeting.meet_picture(ws, png()))
+    assert (e["item"], e["text"], e["picture"], e["by"]) == (ref, "Черга і склад", "10-inside.png", "host")
+    assert (ws / e["file"]).read_bytes() == png()
+    refused("invalid", arch_meeting.meet_picture, ws, b"<svg/>")
+
+
+def test_a_term_inside_the_diagram_stops_it_and_meets_own_chat_takes_no_picture(ws, monkeypatch):
+    with_pictures(ws, "# title: Черга\na: Northwind\n")
+    arch_meeting.meet_set_sending(ws, {"enabled": True})
+    arch_meeting.meet_append(ws, [LINKED])
+    name, ref = arch_meeting.meet_picture(ws, png()), "proposal-queue/10-inside.d2"
+    monkeypatch.setattr(arch_meeting, "forbidden_terms", lambda ws: ["Northwind"])
+    assert "Northwind" in str(refused("conflict", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга"}, name))
+    monkeypatch.setattr(arch_meeting, "forbidden_terms", lambda ws: [])
+    own = meet.decide_link(state(ON, LINKED), {"token": CODE, "meeting_code": CALL, "chat": "available",
+                                               "pictures": False})
+    assert own == [{**LINKED, "pictures": False}]
+    arch_meeting.meet_append(ws, own)
+    assert "не приймає картинок" in str(refused("conflict", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга"},
+                                                name))
+    assert arch_meeting.meet_send(ws, {"item": "a-12", "text": "Питання"})
 
 
 @scenario("send-to-meet", "a forbidden term stops the message until the text is changed")
@@ -421,6 +492,12 @@ def test_time_ends_a_silent_link_and_gives_up_messages():
         ("meet/tab-unlinked", None), ("meet/message-failed", "m-1"), ("meet/message-failed", "m-2")]
 
 
+def test_a_picture_gets_more_time():
+    s = state(ON, LINKED, queued(picture="10-inside.png"), {"type": "meet/message-taken", "message": "m-1", "at": "x"})
+    assert meet.overdue(s, 40, lambda at: 40) == []
+    assert [e["type"] for e in meet.overdue(s, 61, lambda at: 61)] == ["meet/tab-unlinked", "meet/message-failed"]
+
+
 # --- show-meet-messages -----------------------------------------------------------------------------------------------
 
 @scenario("show-meet-messages", "with the integration off the board looks as it does today")
@@ -522,3 +599,22 @@ def test_automatic_sending_from_the_card(client, ws):
         meet.view(arch_meeting.meet_events(ws)), ensure_ascii=False)
     client.post("/meet/kind/question/off")
     assert not arch_meeting.meet_sending(ws)["auto"] and arch_meeting.meet_sending(ws)["enabled"]
+
+
+def test_a_picture_from_the_page_to_the_extension(ws, tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    with_pictures(ws)
+    with TestClient(arch_meeting.make_app(ws, "sonnet", [], False), base_url="http://127.0.0.1:8790", client=LOCALHOST,
+                    headers={"datastar-request": "true"}) as client:
+        client.post("/meet/sending/on")
+        ask(client)
+        assert client.get("/").text.count("Надіслати в Meet</button>") == 3              # advice, diagram, frame
+        assert client.post("/meet/picture", content=png(), headers={"origin": "https://evil.example"}).status_code == 403
+        assert client.post("/meet/picture", content=b"x").status_code == 400
+        name = client.post("/meet/picture", content=png()).text
+        client.post("/meet/send", json={"meetitem": "proposal-queue/10-inside.d2", "meettext": "Черга", "meetpng": name})
+        message = ask(client).json()["message"]
+        assert (message["picture"]["name"], base64.b64decode(message["picture"]["data"])) == ("10-inside.png", png())
+        ask(client, result={"message": "m-1", "error": "чат не прийняв картинку"})
+        client.post("/meet/send", json={"meetitem": "s-6", "meettext": "Екран 10:03"})
+        assert ask(client).json()["message"]["picture"]["name"] == "s-6.png"

@@ -14,16 +14,18 @@
     if (!t) return null;
     return pressed(t) === 'false' ? 'available' : await frame({do: 'state'}) || 'disabled';
   }
-  async function send(text) {
+  async function send({text, picture}) {
     const t = toggle();
     if (!MeetChat.box() && t && pressed(t) === 'false') t.click();
     for (let i = 0; i < 20; i++) {                                             // the panel or its frame may be loading
-      if (MeetChat.box()) return MeetChat.send(text);
-      if (await frame({do: 'state'})) return await frame({do: 'send', text}) || {error: 'unknown: check the chat before sending again'};
+      if (MeetChat.box()) return MeetChat.send(text, picture);
+      if (await frame({do: 'state'})) return await frame({do: 'send', text, picture}) || {error: 'unknown: check the chat before sending again'};
       await new Promise(r => setTimeout(r, 400));
     }
     return {error: 'chat box not found'};
   }
+
+  const here = chat => ({chat, ...(MeetChat.box() && {pictures: false})});       // Meet's own chat takes no pictures
 
   let linked = null;
   addEventListener('pagehide', () => linked && ask({meeting_code: linked, left: true}));
@@ -31,11 +33,11 @@
     const chat = await state(), call = chat && code();                         // Meet changes the address by itself
     let answer = null;
     if (call) {
-      answer = await ask({meeting_code: call, chat});
+      answer = await ask({meeting_code: call, ...here(chat)});
       if (answer) linked = call;
       if (answer && answer.message) {
-        const result = await send(answer.message.text);
-        await ask({meeting_code: call, chat: await state() || chat, result: {message: answer.message.id, ...result}});
+        const result = await send(answer.message);
+        await ask({meeting_code: call, ...here(await state() || chat), result: {message: answer.message.id, ...result}});
       }
     } else if (linked) {
       await ask({meeting_code: linked, left: true});

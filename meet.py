@@ -30,6 +30,8 @@ KINDS = ("question", "suggestion", "risk", "argument", "answer", "gap", "agreed-
 MEETING_CODE = re.compile(r"[a-z]{3}-[a-z]{4}-[a-z]{3}")
 SILENT_S = 15              # without a word from the extension: the tab is gone, a taken message has no result
 MAX_TEXT = 4000            # what Meet's own chat box takes (trial of 2026-12-22)
+PICTURE_S = 60             # attaching and uploading a picture takes longer than typing
+MAX_PICTURE = 10_000_000   # bytes
 WAIT_S = 30                # a message nobody has taken by then is failed, so it cannot appear much later
 DELAY_S = 10               # an automatic message waits this long for «Не надсилати»
 UNKNOWN = "unknown: check the chat before sending again"
@@ -56,7 +58,7 @@ def evolve(state: dict, e: dict) -> dict:
     if kind == "sending-set":
         return {**state, "sending": {k: e[k] for k in ("enabled", "auto", "kinds", "from") if k in e}}
     if kind == "tab-linked":
-        return {**state, "link": {"meeting_code": e["meeting_code"], "chat": e.get("chat")}}
+        return {**state, "link": {k: e[k] for k in ("meeting_code", "chat", "pictures") if k in e}}
     if kind == "tab-unlinked":
         return {**state, "link": None}
     if kind.startswith("message-") and e.get("message"):
@@ -98,7 +100,7 @@ def decide_set_sending(state: dict, command: dict) -> list[dict]:
 
 def decide_link(state: dict, command: dict) -> list[dict]:
     """state also has `code` (the pairing code); command: token, meeting_code, chat (available | disabled), browser,
-    or left: true when the host has left the call."""
+    pictures: false when the open chat is Meet's own, which takes none; or left: true when the host has left the call."""
     link, code = state["link"], command.get("meeting_code")
     if not command.get("left") and not secrets.compare_digest(str(command.get("token")), state["code"]):
         raise DomainError("forbidden", "wrong pairing code")
@@ -111,9 +113,10 @@ def decide_link(state: dict, command: dict) -> list[dict]:
     if link and link["meeting_code"] != code:
         raise DomainError("conflict", f"the board is linked to {link['meeting_code']}")
     chat = "available" if command.get("chat") == "available" else "disabled"
-    if link and link["chat"] == chat:
+    now = {"meeting_code": code, "chat": chat, **({"pictures": False} if command.get("pictures") is False else {})}
+    if link == now:
         return []
-    return [{"type": "meet/tab-linked", "meeting_code": code, "chat": chat,
+    return [{"type": "meet/tab-linked", **now,
              **({"browser": command["browser"]} if command.get("browser") else {})}]
 
 
@@ -143,6 +146,21 @@ def text_of(section: str | None, item: dict, lang: str) -> str:
         due = re.sub(r"^(\d{4})-(\d\d)-(\d\d)$", r"\3.\2.\1", due)
     tail = ", ".join(filter(None, [owner, due and f"{words['until']} {due}"])) if section == "action-items" else ""
     return f"{name}: {str(item.get('text') or '').strip()}" + (f" — {tail}" if tail else "")
+
+
+def preview(data: dict, frames: dict[str, dict], ref: str) -> dict:
+    """What would be sent for a reference: a frame (s-6), a diagram (variant/file), an advice or a section item.
+    `picture` is its name in the chat; `source` says where the board has it (an svg key or a file)."""
+    words = lg.MEET[data["language"]]
+    if (f := frames.get(ref)) and not f.get("deleted"):
+        return {"text": f"{words['screen']} {f['at'][-8:][:5]}", "picture": f"{ref}.png", "source": {"file": f["file"]},
+                "warning": "знімок екрана може містити зайве; перегляньте його"}
+    for v in data["variants"]:
+        for d in v["diagrams"]:
+            if ref == f"{v['id']}/{d['file']}":
+                return {"text": d["title"], "picture": f"{Path(d['file']).stem}.png", "source": {"svg": d["key"], "says": d["text"]}}
+    section, item = find(data, ref)
+    return {"text": text_of(section, item, data["language"]), "picture": None}
 
 
 def find(data: dict, ref: str) -> tuple[str | None, dict]:
@@ -222,7 +240,8 @@ def decide_cancel(state: dict, command: dict) -> list[dict]:
 # --- send-to-meet, deliver-meet-message -------------------------------------------------------------------------------
 
 def decide_send(state: dict, command: dict) -> list[dict]:
-    """state also has `terms` (agent.forbidden_terms); command: item, text, again, at, by."""
+    """state also has `terms` (agent.forbidden_terms); command: item, text, picture (its name in the chat) and file
+    (where the board keeps it), says (the diagram's source: a term in the picture counts too), again, at, by."""
     _host_only(command)
     link, text = state["link"], str(command.get("text") or "").strip()
     if not state["sending"]["enabled"] or not link:
@@ -231,9 +250,11 @@ def decide_send(state: dict, command: dict) -> list[dict]:
         raise DomainError("conflict", f"у дзвінку {link['meeting_code']} не знайдено поле чату: відкрийте панель чату в Meet")
     if not text:
         raise DomainError("invalid", "порожнє повідомлення")
+    if command.get("picture") and link.get("pictures") is False:
+        raise DomainError("conflict", "цей чат Meet не приймає картинок: покажіть діаграму кнопкою «На екран»")
     if len(text) > MAX_TEXT:
         raise DomainError("invalid", f"повідомлення довше за {MAX_TEXT} знаків: {len(text)}")
-    hits = [t for _n, found in pj.term_hits(text, state.get("terms") or []) for t in found]
+    hits = [t for _n, found in pj.term_hits(f"{text}\n{command.get('says') or ''}", state.get("terms") or []) for t in found]
     if hits:
         raise DomainError("conflict", f"{', '.join(dict.fromkeys(hits))} — not for the customer's screen")
     earlier = [m for m in state["messages"].values() if m.get("item") == command["item"]]
@@ -243,6 +264,7 @@ def decide_send(state: dict, command: dict) -> list[dict]:
         raise DomainError("conflict", "це вже є в чаті")
     return [{"type": "meet/message-queued", "message": f"m-{len(state['messages']) + 1}", "item": command["item"],
              "by": "host", "text": text, "meeting_code": link["meeting_code"],
+             **{k: command[k] for k in ("picture", "file") if command.get(k)},
              **({"at": command["at"]} if command.get("at") else {})}]
 
 
@@ -279,10 +301,12 @@ def overdue(state: dict, silent_s: float, age_s) -> list[dict]:
     """What time decides: a tab that no longer asks is gone; a message without a result is unknown; one that nobody
     took is given up. silent_s: since the extension's last word; age_s(at): seconds since that stamp."""
     out = []
-    if state["link"] and silent_s > SILENT_S:
+    patience = lambda m: PICTURE_S if m.get("picture") else SILENT_S
+    busy = [patience(m) for m in state["messages"].values() if m["status"] == "taken"]
+    if state["link"] and silent_s > max([SILENT_S, *busy]):
         out.append({"type": "meet/tab-unlinked", "meeting_code": state["link"]["meeting_code"]})
     for m in state["messages"].values():
-        if m["status"] == "taken" and age_s(m["at"]) > SILENT_S:
+        if m["status"] == "taken" and age_s(m["at"]) > patience(m):
             out.append({"type": "meet/message-failed", "message": m["message"], "reason": UNKNOWN})
         elif m["status"] == "queued" and age_s(m.get("not_before") or m["at"]) > WAIT_S:
             out.append({"type": "meet/message-failed", "message": m["message"], "reason": "дзвінок не відповів"})
