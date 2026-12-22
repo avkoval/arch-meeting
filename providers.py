@@ -77,7 +77,8 @@ def toml_string(text: str) -> str:
 
 
 def codex_command(exe: str, instructions: str, model: str | None, session: str | None,
-                  sandbox: str = "workspace-write", effort: str | None = None, ephemeral: bool = False) -> list[str]:
+                  sandbox: str = "workspace-write", effort: str | None = None, ephemeral: bool = False,
+                  images: list[str] = ()) -> list[str]:
     """``codex exec`` reads the prompt from stdin; the instructions go with every run as developer instructions, so a
     resumed session gets the meeting type's current ones. The sandbox lets it write only in its cwd (the workspace)."""
     cmd = [exe, "exec"] + (["resume", session] if session else [])
@@ -89,6 +90,7 @@ def codex_command(exe: str, instructions: str, model: str | None, session: str |
         cmd += ["--model", model]
     if ephemeral:
         cmd += ["--ephemeral"]
+    cmd += [f"--image={i}" for i in images]       # `=`: the option takes several values and would swallow "-"
     return cmd + ["-"]
 
 

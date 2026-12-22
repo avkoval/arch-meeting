@@ -210,7 +210,8 @@ In the agent panel, check the **Проєкт** card: the tracker without an erro
   takes one screenshot; **Стежити за вікном** takes one every 5 s and keeps only those where the window changed;
   **Не стежити** stops. The same from a terminal: `arch-meeting capture WS --choose | --shot | --start | --stop |
   --status`. Frames stay in `screens/` of the workspace; they are not on the customer stage or in the export. The
-  agent does not read them yet.
+  latest ones show as thumbnails under the buttons; ✕ deletes one. The agent gets each new stable frame once (the
+  newest two as images), draws what it shows and cites it as `s-N` in the item's sources («екран 10:03:12»).
 - **The agent and listening are separate processes.** Restarting the board (Ctrl-C, `serve` again) does not stop them;
   the panel shows them again. The agent can run without listening (typed requests only), and listening without the
   agent (lines wait in `transcript.md`; the agent catches up when started). `arch-meeting agent WS --start | --stop |

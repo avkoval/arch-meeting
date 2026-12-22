@@ -214,7 +214,8 @@ def load(ws: Path) -> dict:
         "log": read_jsonl(ws / "log.jsonl")[-60:][::-1],
         "meeting_type": meeting_type, "type_label": mt.TYPES[meeting_type]["label"],
         "sections": mt.board_sections(ws, meeting_type, roots, read_transcript(ws),
-                                      solo=bool(board.get("solo")) and meeting_type == "architecture"),
+                                      solo=bool(board.get("solo")) and meeting_type == "architecture",
+                                      frames=capture_frames(ws)),
         "board": board, "language": lg.language_of(board),
         "solo": bool(board.get("solo")) and meeting_type == "architecture",
     }
@@ -663,6 +664,7 @@ class Agent:
         self.contexts: dict[str, int] = {}   # the same per provider, for a switch back (review lanes-provider D3)
         self.reviewing: set[str] = set()     # second opinions under way in this process
         self.prompt_index_kb = None          # the size of the project index the last prompt carried in full
+        self.frames: list[dict] = []         # the screen frames of the current run
         threading.Thread(target=self._loop, daemon=True).start()
         if not lane:                         # second opinions belong to the main runner
             threading.Thread(target=self._review_loop, daemon=True).start()
@@ -687,6 +689,7 @@ class Agent:
         self.handled = dict(src.get("handled") or {})   # per provider: processed_until after its last good run
         self.index_sent = src.get("index_sent")     # mtime of the index the current session has seen
         self.done: set[str] = set(st.get("done") or [])
+        self.frames_sent: set[str] = set(st.get("frames_sent") or [])     # screen frames a run was given
         self.pace_by_host = bool(st.get("pace_by_host"))
         if "quiet" in st or "batch" in st:
             self.set_pace(st.get("quiet", self.quiet), st.get("batch", self.batch))
@@ -708,7 +711,8 @@ class Agent:
                   "done": sorted(self.done), "quiet": self.quiet, "batch": self.batch,
                   "pace_by_host": self.pace_by_host, "runs": self.run_no, "index_sent": self.index_sent,
                   "processed_until": self.processed, "paused": not self.enabled, "auto": self.auto,
-                  "run_now": self.run_now, "context_limit_k": self.context_limit_k}
+                  "run_now": self.run_now, "context_limit_k": self.context_limit_k,
+                  "frames_sent": sorted(self.frames_sent)}
         path = state_dir(self.ws) / "agent.yaml"
         with state_lock(self.ws):
             st = read_yaml(path, {})
@@ -720,6 +724,8 @@ class Agent:
                 keys |= {"handled"}
             if "done" in keys:                  # requests handled by anyone: the set only grows
                 values["done"] = sorted(set(st.get("done") or []) | self.done)
+            if "frames_sent" in keys:           # so does the set of frames given to a run
+                values["frames_sent"] = sorted(set(st.get("frames_sent") or []) | self.frames_sent)
             for k in keys:
                 if self.lane and k in self.LANE_KEYS:
                     st.setdefault("lanes", {}).setdefault(self.lane, {})[k] = values[k]
@@ -771,6 +777,14 @@ class Agent:
         """Transcript lines after processed_until: what no run (and no attached session) has seen yet."""
         return read_transcript(self.ws)[self.processed:]
 
+    def new_frames(self) -> list[dict]:
+        """Stable screen frames no run has seen; they go to the one runner, or to the draw lane of two."""
+        return cap.for_agent(capture_frames(self.ws), self.frames_sent) if self.lane in (None, "draw") else []
+
+    def _shown(self, path: Path) -> str:
+        """A path as the run sees it: relative to its cwd, absolute outside it (a lane's copy)."""
+        return str(path.relative_to(self.cwd)) if path.is_relative_to(self.cwd) else str(path)
+
     def last_line(self) -> float:
         try:
             return (self.ws / "transcript.md").stat().st_mtime
@@ -798,6 +812,8 @@ class Agent:
         if time.time() < self.retry_at and not self.run_now:      # after a failed run, unless the host asks now
             return False
         if self.pending():
+            return True
+        if (self.auto or self.run_now) and self.new_frames():    # a new picture, even when nobody speaks (D5)
             return True
         lines = self.lines
         if lines and (self.auto or self.run_now):
@@ -967,7 +983,7 @@ class Agent:
 
     # --- headless run ------------------------------------------------------------------------------------------
 
-    def _prompt(self, requests: list[dict], lines: list[dict]) -> str:
+    def _prompt(self, requests: list[dict], lines: list[dict], frames: list[dict] = ()) -> str:
         data = load(self.ws)
         self.prompt_index_kb = None
         variants = "\n".join(f"- {v['id']} [{v['kind']}, {v['status']}] {v['title']} — diagrams: "
@@ -1033,10 +1049,25 @@ class Agent:
                          "Me = our side, Them = the call's audio):\n" + "\n".join(
                 f"t-{self.processed + n} [{l.get('t', '')}] {l.get('who', '?')}: {l.get('text', '')}"
                 for n, l in enumerate(lines, 1)))
+        if frames:                           # agent-sees-frames: the newest as images, older ones by name
+            given, older = frames[-cap.AGENT_FRAMES:], frames[:-cap.AGENT_FRAMES]
+            how = "attached to this prompt" if self.provider == "codex" else "read the scaled copy"
+            parts.append("New screen frames: what the call's window showed (shared screens, drawings). Draw what you "
+                         "see into the variants and sections and cite the frame (s-N) in `sources` next to the "
+                         "transcript lines:\n" + "\n".join(
+                f"screen {f['frame']} at {f['at'][11:]}{' (after ' + f['line'] + ')' if f.get('line') else ''}: "
+                f"{self._shown(self.ws / f['file'])} — {how}"
+                + ("" if self.provider == "codex" else f" {self._shown(self.frame_copy(f))}") for f in given)
+                + ("\nolder frames: open them if needed: " + ", ".join(
+                    f"{f['frame']} {self._shown(self.ws / f['file'])}" for f in older) if older else ""))
         parts.append("Do the work in the workspace files now (see your instructions), run `arch-meeting check .` if "
                      "you touched diagrams or sections, then answer with ONE short line in Ukrainian saying what you "
                      "changed.")
         return "\n\n".join(parts)
+
+    def frame_copy(self, frame: dict) -> Path:
+        """The copy of a frame the agent gets, scaled to AGENT_PX."""
+        return cap.scaled(self.ws / frame["file"], state_dir(self.ws) / "frames" / f"{frame['frame']}.png")
 
     def limit_k(self) -> int:
         """The context limit in force: the host's slider for this meeting, else the project default, else 300."""
@@ -1068,7 +1099,8 @@ class Agent:
             if not exe:
                 raise RuntimeError("Codex (codex) not found")
             model = self.model if self.lane else (self.settings.get("agent") or {}).get("codex_model")
-            return pv.codex_command(exe, self.instructions(), model, self.session, effort=self.effort)
+            return pv.codex_command(exe, self.instructions(), model, self.session, effort=self.effort,
+                                    images=[str(self.frame_copy(f)) for f in self.frames[-cap.AGENT_FRAMES:]])
         exe = shutil.which("claude")
         if not exe:
             raise RuntimeError("Claude Code (claude) not found")
@@ -1078,13 +1110,15 @@ class Agent:
         tools = pj.agent_tools(self.settings.get("tracker"))
         allowed += tools["allowed"]
         cmd = [exe, "-p", "--output-format", "json", "--permission-mode", "acceptEdits", "--allowedTools", *allowed]
-        denied = read_only_rules(self.sources, self.ws)
+        frame_dirs = [d for d in (self.ws / cap.FOLDER, state_dir(self.ws) / "frames")
+                      if self.cwd != self.ws and d.is_dir()]          # a lane reads the frames from the workspace
+        denied = read_only_rules(self.sources + frame_dirs, self.ws)
         if denied:
             cmd += ["--disallowedTools", *denied]
         if not tools["mcp"]:
             cmd += ["--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}']
         cmd += ["--append-system-prompt", self.instructions()]
-        for s in self.sources:
+        for s in self.sources + frame_dirs:
             cmd += ["--add-dir", str(s)]
         if self.model:
             cmd += ["--model", self.model]
@@ -1098,6 +1132,7 @@ class Agent:
             self.save("session", "index_sent")
         chunk = min(self.CHUNK, self.next_chunk or self.CHUNK)      # halved after a late draw run (D10)
         requests, lines, start = self.pending(), self.lines[:chunk], self.processed
+        self.frames = self.new_frames()
         resumed, prov = bool(self.session), self.provider
         base = ln.sync(self.ws, self.lane) if self.lane else None   # the lane's copy, as the workspace is now
         self.running, self.error, self.started, self.started_at = True, None, now(), time.time()
@@ -1106,10 +1141,11 @@ class Agent:
             self.run_now = False
             self.save("run_now")
         what = ", ".join(filter(None, [f"запитів: {len(requests)}" if requests else "",
-                                       f"рядків розмови: {len(lines)}" if lines else ""]))
+                                       f"рядків розмови: {len(lines)}" if lines else "",
+                                       f"знімків екрана: {len(self.frames)}" if self.frames else ""]))
         append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text": f"Агент працює ({what})"})
         self.on_change()
-        prompt = self._prompt(requests, lines)
+        prompt = self._prompt(requests, lines, self.frames)
         (state_dir(self.ws) / "last-prompt.txt").write_text(prompt, encoding="utf-8")
         self.proc = subprocess.Popen(self._command(), cwd=self.cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -1182,6 +1218,7 @@ class Agent:
             self.fails, self.retry_at = 0, 0.0
         if not self.error and not conflict:  # a failed run leaves its requests and lines in the inbox
             self.done.update(r["id"] for r in requests)
+            self.frames_sent.update(f["frame"] for f in self.frames)     # a frame goes to the agent once
             self.processed = start + len(lines)
             self.handled[prov] = self.processed
             if self.index_pending:
@@ -1192,15 +1229,17 @@ class Agent:
         with self.lock:
             done, session, index_sent, processed, runs, handled = (self.done, self.session, self.index_sent,
                                                                    self.processed, self.run_no, self.handled)
+            frames_sent = self.frames_sent
             self.refresh()                   # the board may have changed the pace, the pause or the provider meanwhile
             self.done |= done
+            self.frames_sent |= frames_sent
             self.handled.update(handled)
             self.sessions[prov] = session    # the run's own provider keeps the session, even after a switch
             self.session = self.sessions.get(self.provider)
             self.index_sent = index_sent if self.provider == prov else None
             self.run_no = runs
             self.processed = max(self.processed, processed)
-            self.save("session", "done", "runs", "index_sent", "processed_until")
+            self.save("session", "done", "runs", "index_sent", "processed_until", "frames_sent")
             if conflict:                     # nothing was published: the same items again, at once, on a fresh copy
                 self.run_now = True
                 self.save("run_now")
@@ -1295,6 +1334,9 @@ class Agent:
                "provider": provider, "session": session, "context": context_tokens(res) if res else None,
                "session_cost_usd": total, "cost_usd": px.run_cost(total, previous),
                "error": (self.error or "")[:200] or None}
+        if self.frames:                      # given as images; older ones only named
+            row["frames"] = [f["frame"] for f in self.frames[-cap.AGENT_FRAMES:]]
+            row["frames_named"] = [f["frame"] for f in self.frames[:-cap.AGENT_FRAMES]]
         if res.get("tokens"):
             row.update(session_tokens=res["tokens"], tokens=pv.run_tokens(res["tokens"], previous_tokens))
         append_jsonl(state_dir(self.ws) / "runs.jsonl", row)
@@ -1460,12 +1502,13 @@ def _log_events(ws: Path, events: list[dict], who: str = "people") -> None:
              "agent/paused": "агент на паузі", "agent/resumed": "агента увімкнено",
              "listening/started": "слухання запущено", "listening/stopped": "слухання зупинено",
              "capture/window-chosen": "вибрано вікно зустрічі", "capture/started": "стежу за вікном зустрічі",
-             "capture/stopped": "не стежу за вікном зустрічі", "screen/captured": "знімок екрана"}
+             "capture/stopped": "не стежу за вікном зустрічі", "screen/captured": "знімок екрана",
+             "screen/frame-deleted": "видалено знімок екрана"}
     for e in events:
         extra = {"agent/process-started": f" (pid {e.get('pid')})",
                  "capture/window-chosen": f" «{e.get('title')}»", "capture/started": f" кожні {e.get('every_s')} с",
                  "capture/stopped": f": {e['panel']}" if e.get("panel") else f" (знімків: {e.get('frames')})",
-                 "screen/captured": f" {e.get('frame')}",
+                 "screen/captured": f" {e.get('frame')}", "screen/frame-deleted": f" {e.get('frame')}",
                  "listening/started": f" ({e.get('mode')}, з рядка {e.get('since')})",
                  "listening/stopped": f" (рядок {e.get('last_line')}, запис {'зупинено' if e.get('recording') == 'stopped' else 'триває'})"}
         append_jsonl(ws / "log.jsonl", {"at": now(), "who": who, "text": words.get(e["type"], e["type"])
@@ -1909,6 +1952,17 @@ def stop_capture(ws: Path, client: str | None = None) -> list[dict]:
     return events
 
 
+def delete_frame(ws: Path, frame: str, by: str = "host", client: str | None = None) -> list[dict]:
+    with state_lock(ws):
+        fr = capture_frames(ws)
+        events = cap.decide_delete({"frames": fr}, {"frame": frame, "by": by, "client": client})
+        (ws / fr[frame]["file"]).unlink(missing_ok=True)
+        (state_dir(ws) / "frames" / f"{frame}.png").unlink(missing_ok=True)     # the agent's copy
+        append_jsonl(ws / cap.LOG, events[0])
+    _log_events(ws, events)
+    return events
+
+
 def capture_tick(ws: Path, window: str, template: str, at: str | None = None) -> list[dict]:
     """One shot of the capture process: taken into .arch-meeting/ (the board does not redraw for it), kept in
     screens/ only when decide_tick says so."""
@@ -1916,7 +1970,7 @@ def capture_tick(ws: Path, window: str, template: str, at: str | None = None) ->
     cap.shoot(cap.argv(template, window, str(tmp)), ws, tmp)
     with state_lock(ws):
         fr = capture_frames(ws)
-        last = list(fr.values())[-1] if fr else None
+        last = (cap.live(fr) or [None])[-1]
         old = ws / last["file"] if last else None
         events = cap.decide_tick({"last": last, "last_frame": cap.last_number(fr)},
                                  {"at": at or now(), "line": len(read_transcript(ws)),
@@ -2024,8 +2078,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
             data["agent"]["error"] = startup["msg"]
         data["listen"] = {**px.listening_view(px.snapshot(ws, "listen")),
                           "available": bool(shutil.which("voice-to-clip"))}
-        data["capture"] = {**cap.view(cap.read_window(ws), px.snapshot(ws, "capture"),
-                                      cap.last_number(capture_frames(ws))),
+        data["capture"] = {**cap.view(cap.read_window(ws), px.snapshot(ws, "capture"), capture_frames(ws)),
                            "available": bool(shutil.which("xdotool"))}
         data["pending"] = agent.pending()
         who, rmodel = pv.reviewer(agent.provider, agent.settings)
@@ -2121,6 +2174,23 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         if "/" in name or not path.is_file():
             return Response(status_code=404)
         return FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+    async def screen_png(request: Request):
+        """A frame for the panel's thumbnails: private like the transcript, so only to this computer."""
+        if not local(request):
+            return Response(status_code=403)
+        f = capture_frames(ws).get(request.path_params["frame"])
+        if not f or f.get("deleted") or not (ws / f["file"]).is_file():
+            return Response(status_code=404)
+        return FileResponse(ws / f["file"], headers={"Cache-Control": "private, max-age=3600"})
+
+    async def screen_delete(request: Request):
+        try:
+            delete_frame(ws, request.path_params["frame"], "host", request.client.host if request.client else None)
+        except DomainError as exc:
+            return DatastarResponse(SSE.patch_signals({"flash": str(exc)}))
+        bump()
+        return DatastarResponse([])
 
     async def ask(request: Request):
         signals = await read_signals(request) or {}
@@ -2492,6 +2562,8 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
               Route("/stage/svg/{rev:int}/{key}.svg", stage_svg),
               Route("/stage/select/variant/{vid}/{file}", stage_select, methods=["POST"]),
               Route("/stage/select/section/{sid}", stage_select, methods=["POST"]),
+              Route("/screen/{frame}.png", screen_png),
+              Route("/screen/{frame}/delete", screen_delete, methods=["POST"]),
               Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.agent = agent
@@ -2570,7 +2642,7 @@ def capture_command(ws: Path, args) -> int:
         elif args.stop:
             events = stop_capture(ws)
         else:
-            view = cap.view(cap.read_window(ws), px.snapshot(ws, "capture"), cap.last_number(capture_frames(ws)))
+            view = cap.view(cap.read_window(ws), px.snapshot(ws, "capture"), capture_frames(ws))
             print(f"capture: {view['state']}" + (f"  pid {view['pid']}" if view["pid"] else "")
                   + f"  frames {view['frames']}" + (f"  ({view['error']})" if view["error"] else "")
                   + f"  log {px.paths(ws, 'capture')['log']}")

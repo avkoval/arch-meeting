@@ -191,20 +191,28 @@ AGREED = ("decisions", "action-items")   # sections whose items are proposals un
 
 
 def refs(value) -> list[str]:
-    """Source references as strings: t-41 (a transcript line), r-7 (a request), a document or file reference."""
+    """Source references as strings: t-41 (a transcript line), r-7 (a request), s-6 (a screen frame), a document or
+    file reference."""
     if not value:
         return []
     return [str(v).strip() for v in (value if isinstance(value, list) else [value]) if str(v).strip()]
 
 
-def source_view(ref: str, transcript: list[dict]) -> dict:
-    """One source as the host sees it: a transcript line with its time and channel, a request, or a document."""
+def source_view(ref: str, transcript: list[dict], frames: dict[str, dict] | None = None) -> dict:
+    """One source as the host sees it: a transcript line with its time and channel, a request, a screen frame (the
+    capture chapter's frames by id) or a document."""
     if m := re.fullmatch(r"t-(\d+)", ref):
         n = int(m.group(1))
         line = transcript[n - 1] if 0 < n <= len(transcript) else {}
         who = line.get("who") if line.get("who") in ("Me", "Them") else "unknown"
         return {"ref": ref, "line": ref, "who": who, "t": line.get("t", ""),
                 "text": f"{line.get('t') or ref} {who}"}
+    if ref in (frames or {}):
+        f = frames[ref]
+        if f.get("deleted"):
+            return {"ref": ref, "screen": ref, "deleted": True, "text": f"{ref} (видалено)"}
+        at = (f.get("at") or "")[11:]
+        return {"ref": ref, "screen": ref, "at": at, "text": f"екран {at}"}
     if re.fullmatch(r"r-[\w-]+", ref):
         return {"ref": ref, "request": ref, "text": f"запит {ref}"}
     return {"ref": ref, "doc": ref, "text": ref}
@@ -310,7 +318,8 @@ def evidence_view(ref: str, roots: list[Path]) -> dict:
 
 
 def board_sections(ws: Path, meeting_type: str, roots: list[Path] | None = None,
-                   transcript: list[dict] | None = None, solo: bool = False) -> list[dict]:
+                   transcript: list[dict] | None = None, solo: bool = False,
+                   frames: dict[str, dict] | None = None) -> list[dict]:
     """The section tabs of the meeting type with their items in the order they were said (D2); decisions and action
     items carry «пропозиція» / «погоджено HH:MM» and their sources (review 2026-12-14 provenance)."""
     roots = roots or [ws]
@@ -329,8 +338,9 @@ def board_sections(ws: Path, meeting_type: str, roots: list[Path] | None = None,
                     "text": str(i.get("text") or i.get("title") or ""),
                     "evidence": [evidence_view(str(e), roots) for e in (i.get("evidence") or [])
                                  if isinstance(i.get("evidence"), list)],
-                    "sources": [source_view(r, transcript) for r in refs(i.get("sources") or i.get("based_on"))],
-                    "offer": [source_view(r, transcript) for r in refs(i.get("possible_confirmation"))]
+                    "sources": [source_view(r, transcript, frames)
+                                for r in refs(i.get("sources") or i.get("based_on"))],
+                    "offer": [source_view(r, transcript, frames) for r in refs(i.get("possible_confirmation"))]
                     if section in AGREED and not i.get("agreement") else []}
             if section in AGREED:
                 agreed = i.get("agreement") if isinstance(i.get("agreement"), dict) else None

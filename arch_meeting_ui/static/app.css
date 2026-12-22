@@ -151,3 +151,11 @@ textarea { width: 100%; border: 1px solid var(--line); border-radius: 7px; paddi
 .langrow .solo { margin-left: 12px; }
 .lanesrow { gap: 6px; align-items: center; margin-top: 6px; }
 .lane { margin: 2px 0; }
+
+/* screen capture: the latest frames in the panel */
+.thumbs { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: 6px; margin-top: 8px; }
+.thumb { margin: 0; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; background: var(--chip); }
+.thumb.moving { border-style: dashed; }
+.thumb img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+.thumb figcaption { display: flex; align-items: center; justify-content: space-between; gap: 4px; padding: 2px 4px;
+                    font-size: 11px; color: var(--muted); }

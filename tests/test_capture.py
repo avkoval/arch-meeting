@@ -1,11 +1,14 @@
-"""Chapter `capture` (review 2026-12-16), step 1 of its implementation order: choose the window, «Знімок», the capture
-process and keeping changed frames only. Fake `xdotool`, `import` and `maim` are put first on PATH; a screenshot is a
+"""Chapter `capture` (review 2026-12-16): choose the window, «Знімок», the capture process, keeping changed frames
+only (step 1); the agent sees the frames, the panel shows and deletes them (step 2). Fake `xdotool`, `import` and `maim` are put first on PATH; a screenshot is a
 copy of fake/screen.png."""
 
+import json
 import os
 import shutil
 import stat
+import sys
 import time
+import zipfile
 
 import pytest
 import yaml
@@ -14,7 +17,10 @@ from starlette.testclient import TestClient
 
 import arch_meeting
 import capture as cap
+import meeting_types as mt
 import processes as px
+import providers as pv
+import stage
 from conftest import scenario
 from meeting_types import DomainError
 
@@ -177,7 +183,7 @@ def test_start_capture(cws):
     assert px.read_record(cws, "capture")["pid"] == e["pid"] and px.alive(e["pid"], "capture")
     wait_for(lambda: "s-1" in arch_meeting.capture_frames(cws))
     assert arch_meeting.capture_frames(cws)["s-1"]["by"] == "capture"
-    assert cap.view(cap.read_window(cws), px.snapshot(cws, "capture"), 1)["state"] == \
+    assert cap.view(cap.read_window(cws), px.snapshot(cws, "capture"), arch_meeting.capture_frames(cws))["state"] == \
         f"стежить за «{TITLE}» кожні 5 с"
 
 
@@ -230,7 +236,7 @@ def test_window_gone(cws, fake):
     pid = arch_meeting.start_capture(cws)[0]["pid"]
     (fake / "window-gone").touch()                           # the call ends while capture runs
     wait_for(lambda: not px.alive(pid, "capture"))
-    view = cap.view(cap.read_window(cws), px.snapshot(cws, "capture"), 0)
+    view = cap.view(cap.read_window(cws), px.snapshot(cws, "capture"), {})
     assert view["error"] == "вікно зустрічі закрито — виберіть вікно знову" and not view["on"]
     log = arch_meeting.read_jsonl(cws / "log.jsonl")[-1]
     assert log["who"] == "capture" and log["text"].endswith("вікно зустрічі закрито — виберіть вікно знову")
@@ -301,3 +307,165 @@ def test_panel_buttons_and_shot(cws):
         assert client.post("/control/capture-shot").status_code == 204
     assert "s-1" in arch_meeting.capture_frames(cws)
     assert yaml.safe_load((cws / cap.WINDOW).read_text())["window"] == "0x4a00007"
+
+
+# --- agent-sees-frames ---------------------------------------------------------------------------------------------
+
+def stable_frames(ws, *frames):
+    """Stable frames (id, time, line) with 2554×1349 screenshots, as the capture process leaves them."""
+    (ws / "screens").mkdir(exist_ok=True)
+    for frame, at, line in frames:
+        file = cap.frame_file(f"2026-12-16 {at}")
+        Image.new("RGB", (2554, 1349), "white").save(ws / file)
+        frames_log(ws, {"type": "screen/captured", "frame": frame, "file": file, "at": f"2026-12-16 {at}",
+                        "line": line, "by": "capture", "stable": False},
+                   {"type": "screen/frame-stable", "frame": frame})
+
+
+def headless(ws):
+    """The board's agent with a CLI that answers at once; the prompt it got is in .arch-meeting/last-prompt.txt."""
+    agent = arch_meeting.Agent(ws, "sonnet", [], lambda: None, enabled=True, runner=False)
+    reply = {"type": "result", "is_error": False, "result": "ок", "session_id": "s-1"}
+    agent._command = lambda: [sys.executable, "-c", f"import sys; sys.stdin.read(); print({json.dumps(reply)!r})"]
+    return agent
+
+
+def prompt(ws):
+    return (ws / ".arch-meeting" / "last-prompt.txt").read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def aws(ws):
+    arch_meeting.init_workspace(ws, "architecture")
+    lines(ws, 140)
+    return ws
+
+
+@scenario("agent-sees-frames", "a run gets the new stable frames with their times, at most two, scaled down")
+def test_run_gets_frames(aws):
+    stable_frames(aws, ("s-4", "10:01:10", "t-131"), ("s-5", "10:02:40", "t-137"), ("s-6", "10:03:12", "t-140"))
+    agent = headless(aws)
+    lines(aws, 1)                                            # t-141
+    agent._run()
+    text = prompt(aws)
+    assert "screen s-6 at 10:03:12 (after t-140): screens/2026-12-16_10.03.12.png" in text
+    assert "screen s-5 at 10:02:40 (after t-137)" in text and "screen s-4 at" not in text
+    assert "older frames: open them if needed: s-4 screens/2026-12-16_10.01.10.png" in text
+    with Image.open(aws / ".arch-meeting" / "frames" / "s-6.png") as copy:
+        assert max(copy.size) == 1600
+    run = arch_meeting.read_jsonl(aws / ".arch-meeting" / "runs.jsonl")[-1]
+    assert run["frames"] == ["s-5", "s-6"] and run["frames_named"] == ["s-4"]
+
+
+def test_codex_gets_frames_as_images(aws):
+    stable_frames(aws, ("s-6", "10:03:12", "t-140"))
+    agent = headless(aws)
+    agent.provider, agent.frames = "codex", agent.new_frames()
+    assert "s-6 at 10:03:12 (after t-140): screens/2026-12-16_10.03.12.png — attached to this prompt" in \
+        agent._prompt([], [], agent.frames)
+    cmd = pv.codex_command("codex", "i", None, None, images=["/ws/.arch-meeting/frames/s-6.png"])
+    assert cmd[-2:] == ["--image=/ws/.arch-meeting/frames/s-6.png", "-"]
+
+
+@scenario("agent-sees-frames", "what the agent takes from a frame cites it as a source")
+def test_frame_cited_as_source(aws):
+    stable_frames(aws, ("s-6", "10:03:12", "t-140"))
+    stored = mt.add_item("architecture", "decisions", {"text": "Черга між API і складом", "based_on": ["t-140", "s-6"]})
+    assert stored["sources"] == ["t-140", "s-6"]
+    (aws / "sections").mkdir(exist_ok=True)
+    (aws / "sections" / "decisions.yaml").write_text(yaml.safe_dump([stored], allow_unicode=True), encoding="utf-8")
+    item = next(s for s in arch_meeting.load(aws)["sections"] if s["id"] == "decisions")["items"][0]
+    line, screen_ = item["sources"]
+    assert (line["line"], line["who"]) == ("t-140", "Me")
+    assert (screen_["screen"], screen_["at"], screen_["text"]) == ("s-6", "10:03:12", "екран 10:03:12")
+
+
+@scenario("agent-sees-frames", "a stable frame starts a run by itself when nobody speaks, within the agent's pace")
+def test_frame_starts_run(aws):
+    agent = headless(aws)
+    agent.processed = 140
+    assert not agent._due()
+    stable_frames(aws, ("s-7", "10:03:30", "t-140"))
+    assert agent._due() and not agent.lines
+    agent._run()
+    assert arch_meeting.read_jsonl(aws / ".arch-meeting" / "runs.jsonl")[-1]["frames"] == ["s-7"]
+    assert any("знімків екрана: 1" in e.get("text", "") for e in arch_meeting.read_jsonl(aws / "log.jsonl"))
+    assert not agent._due()
+    agent.auto = False                                       # «Авто» off: frames wait like lines
+    stable_frames(aws, ("s-8", "10:04:00", "t-140"))
+    assert not agent._due()
+
+
+@scenario("agent-sees-frames", "a frame is given to the agent once")
+def test_frame_given_once(aws):
+    stable_frames(aws, ("s-5", "10:02:40", "t-137"), ("s-6", "10:03:12", "t-140"))
+    headless(aws)._run()
+    lines(aws, 1)                                            # t-142
+    agent = headless(aws)                                    # a restarted agent process reads agent.yaml
+    agent._run()
+    assert "New screen frames" not in prompt(aws) and "frames" not in \
+        arch_meeting.read_jsonl(aws / ".arch-meeting" / "runs.jsonl")[-1]
+
+
+# --- show-captured-frames ------------------------------------------------------------------------------------------
+
+@scenario("show-captured-frames", "the panel shows the capture state and the latest frames as thumbnails")
+def test_panel_thumbnails(cws, fake):
+    chosen(cws)
+    (cws / "screens").mkdir()
+    shutil.copy(fake / "screen.png", cws / "screens" / "2026-12-16_10.03.12.png")    # the window shows it still
+    frames_log(cws, {"type": "screen/captured", "frame": "s-6", "file": "screens/2026-12-16_10.03.12.png",
+                     "at": "2026-12-16 10:03:12", "stable": False}, {"type": "screen/frame-stable", "frame": "s-6"})
+    arch_meeting.start_capture(cws)
+    view = cap.view(cap.read_window(cws), px.snapshot(cws, "capture"), arch_meeting.capture_frames(cws))
+    assert view["state"] == f"стежить за «{TITLE}» кожні 5 с"
+    assert view["thumbs"] == [{"frame": "s-6", "at": "10:03:12", "stable": True}]
+    with TestClient(arch_meeting.make_app(cws, "sonnet", [], False), client=LOCALHOST) as client:
+        page = client.get("/").text
+        assert "Знімок" in page and "Не стежити" in page and 'src="/screen/s-6.png?10:03:12"' in page
+        assert client.get("/screen/s-6.png").headers["content-type"] == "image/png"
+        assert client.post("/screen/s-6/delete").status_code == 204                  # ✕ on the thumbnail
+        assert arch_meeting.capture_frames(cws)["s-6"]["deleted"]
+    with TestClient(arch_meeting.make_app(cws, "sonnet", [], False), client=("192.0.2.7", 50000)) as remote:
+        assert remote.get("/screen/s-6.png").status_code == 403
+
+
+@scenario("show-captured-frames", "frames are private, like the transcript; never on the stage or in the export")
+def test_frames_private(aws, tmp_path):
+    stable_frames(aws, ("s-6", "10:03:12", "t-140"))
+    stored = mt.add_item("architecture", "decisions", {"text": "Черга", "sources": ["t-140", "s-6"]})
+    (aws / "sections" / "decisions.yaml").write_text(yaml.safe_dump([stored], allow_unicode=True), encoding="utf-8")
+    page, _ = arch_meeting.export_html(aws, sources=True)
+    assert "screens/" not in page and "екран 10:03:12" not in page
+    arch_meeting.export_bundle(aws, tmp_path / "b.zip")
+    assert not [n for n in zipfile.ZipFile(tmp_path / "b.zip").namelist() if "screen" in n]
+    public = json.dumps(stage.public(arch_meeting.load(aws)), ensure_ascii=False)
+    assert "s-6" not in public and "screens/" not in public
+
+
+# --- delete-frame --------------------------------------------------------------------------------------------------
+
+@scenario("delete-frame", "the host deletes a frame that should not be kept; the file is removed, references say so")
+def test_delete_frame(aws):
+    stable_frames(aws, ("s-6", "10:03:12", "t-140"))
+    stored = mt.add_item("architecture", "decisions", {"text": "Черга", "sources": ["t-140", "s-6"]})
+    (aws / "sections" / "decisions.yaml").write_text(yaml.safe_dump([stored], allow_unicode=True), encoding="utf-8")
+    headless(aws).frame_copy(arch_meeting.capture_frames(aws)["s-6"])           # the agent's copy exists
+    events = arch_meeting.delete_frame(aws, "s-6")
+    assert events == [{"type": "screen/frame-deleted", "frame": "s-6", "file": "screens/2026-12-16_10.03.12.png",
+                       "file_removed": True, "sources_show": "s-6 (видалено)"}]
+    assert not (aws / "screens" / "2026-12-16_10.03.12.png").exists()
+    assert not (aws / ".arch-meeting" / "frames" / "s-6.png").exists()
+    item = next(s for s in arch_meeting.load(aws)["sections"] if s["id"] == "decisions")["items"][0]
+    assert item["sources"][1]["text"] == "s-6 (видалено)"
+    assert headless(aws).new_frames() == []                  # nor does the agent get it
+    with TestClient(arch_meeting.make_app(aws, "sonnet", [], False), client=LOCALHOST) as client:
+        assert client.get("/screen/s-6.png").status_code == 404
+
+
+@scenario("delete-frame", "the agent cannot delete a frame")
+def test_agent_cannot_delete(aws):
+    stable_frames(aws, ("s-6", "10:03:12", "t-140"))
+    with pytest.raises(DomainError) as e:
+        arch_meeting.delete_frame(aws, "s-6", by="agent run 9")
+    assert e.value.category == "forbidden" and (aws / "screens" / "2026-12-16_10.03.12.png").is_file()

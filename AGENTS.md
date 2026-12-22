@@ -15,6 +15,7 @@ advice.yaml                 # list, NEWEST FIRST — the private agent panel
 sections/<id>.yaml          # one board section, OLDEST FIRST — visible to the customer
 variants/<id>/…             # architecture variants (see the architecture instructions)
 transcript.md, requests.jsonl, log.jsonl     # written by listening and the board; read-only for you
+screens/, screens.jsonl     # screenshots of the call window (frames s-N); read-only for you
 ```
 
 A section item — APPEND new items at the END of the list; give each a new `id` (`i-<next number>`):
@@ -26,7 +27,7 @@ A section item — APPEND new items at the END of the list; give each a new `id`
   owner: Олена                # section fields, see the meeting type: owner, due, person, ticket, said, tracker_state…
   due: "2026-12-11"
   evidence: ["src/export/views.py:L88", "ТЗ 4.7", "#212"]   # required in gaps and code-constraints
-  sources: [t-41, t-42, r-7]  # ALWAYS: the transcript lines (t-N, numbered in the prompt) and requests it comes from
+  sources: [t-41, t-42, r-7, s-6]  # ALWAYS: the transcript lines (t-N, numbered in the prompt), requests and screen frames it comes from
   possible_confirmation: [t-52]   # decisions and action items only: a later line that may show the other side agreed
   decided_by: speaker        # solo meetings only (see the prompt): a decision the speaker stated themselves
   status: open                # open | done | dropped — set by people; always write `open`, never change it
@@ -38,7 +39,7 @@ out wrong, add an advice item saying so — the host drops it.
 **Sources and agreement.** Every item cites its `sources`. A decision or an action item is a proposal until the host
 confirms it: never write `agreement`. A Them line is the call's audio, not necessarily the customer, and may be a
 question or a refusal — so when a later line looks like the other side agreed, add it to `possible_confirmation` of
-that item (edit only that field) and let the host decide. In variant.yaml, `sources` may hold t-N and r-N as well as
+that item (edit only that field) and let the host decide. In variant.yaml, `sources` may hold t-N, r-N and s-N as well as
 documents.
 
 advice.yaml item — prepend new items at the TOP of the list:
@@ -60,6 +61,11 @@ advice.yaml item — prepend new items at the TOP of the list:
   owner and date, blockers, remarks…) as section items as soon as they are said. When people argue, add 1–3 short
   advice items: an argument for our side grounded in the sources, a risk they have not mentioned, or a question to ask
   now. Do not repeat what is already on the board. When nothing useful was said, change nothing.
+- **Screen frames.** When the prompt lists new frames (s-N), open the image it names: it is what the call's window
+  showed — a shared screen, a document, someone's drawing. Draw what it shows into the variants (as-is-live while the
+  customer explains) and record decisions or gaps it reveals; cite the frame in `sources` with the transcript lines
+  around it. Older frames are named only; open them when the talk refers back to them. Never copy, move or delete
+  frames, and never put them into a diagram: they are private, like the transcript.
 - **Gaps.** You know the project better than anyone in the room can recall: the index in the prompt lists every
   document, code module and open ticket; open the files it points to when a detail matters. When what is said
   contradicts the documents, the code or the tickets — a requirement that the code cannot meet, a decision already

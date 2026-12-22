@@ -68,7 +68,7 @@ def test_variant_sources(ws):
                                          "based_on: as-is-live\nsources: [t-30, r-30]\n", encoding="utf-8")
     v = next(v for v in arch_meeting.load(ws)["variants"] if v["id"] == "proposal-queue")
     assert v["sources"] == ["t-30", "r-30"]
-    assert "`sources` may hold t-N and r-N" in (ROOT / "AGENTS.md").read_text(encoding="utf-8")
+    assert "`sources` may hold t-N, r-N and s-N" in (ROOT / "AGENTS.md").read_text(encoding="utf-8")
 
 
 def test_prompt_numbers_lines(ws):

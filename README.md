@@ -97,7 +97,11 @@ On the page:
   starts the capture process, which takes a shot every 5 s (`capture.every_s` in the settings) and keeps it only when the
   window changed; while someone draws, the last frame is replaced until the window has been still for 6 s. **Не
   стежити** (`--stop`) ends it; a closed window ends it too. Frames: `screens/` and `screens.jsonl` of the workspace,
-  private like the transcript. The agent does not get them yet.
+  private like the transcript: never on the stage, in the export or in the source bundle. The panel shows the latest
+  ones as thumbnails; ✕ deletes a frame (its references then read «s-6 (видалено)»).
+- **The agent sees the screen.** Each run gets the new stable frames once: the newest two as images scaled to 1600 px
+  (Claude reads `.arch-meeting/frames/s-N.png`, Codex gets them with `--image`), older ones by name. A new frame starts
+  a run even when nobody speaks; the agent draws what it sees and cites the frame (`s-6`) in `sources`.
 - **The agent** works with or without listening: without it, it answers the typed requests only. **Запустити агента** /
   **Зупинити агента** (`arch-meeting agent WS --start | --stop`) start and stop its process; a run in progress is
   stopped and its items stay in the inbox. **Пауза** (`--pause` / `--resume`) keeps the process but starts no runs; the

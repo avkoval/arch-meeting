@@ -38,6 +38,15 @@
       {% else %}<button class="btn primary" data-on:click="@post('/control/capture-start')">Стежити за вікном</button>{% endif %}
       {% endif %}
     </div>
+    {% if capture.thumbs %}
+    <div class="thumbs">{% for f in capture.thumbs %}
+      <figure class="thumb{% if not f.stable %} moving{% endif %}">
+        <a href="/screen/{{ f.frame }}.png?{{ f.at }}" target="_blank" title="Відкрити {{ f.frame }}"><img src="/screen/{{ f.frame }}.png?{{ f.at }}" alt="{{ f.frame }}" loading="lazy"></a>
+        <figcaption>{{ f.frame }} · {{ f.at }}{% if not f.stable %} · змінюється{% endif %}
+          <button class="btn ghost small" title="Видалити знімок" data-on:click="confirm('Видалити знімок {{ f.frame }}?') && @post('/screen/{{ f.frame }}/delete')">✕</button></figcaption>
+      </figure>{% endfor %}
+    </div>
+    {% endif %}
   </section>
 
   <section class="card">

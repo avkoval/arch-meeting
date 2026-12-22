@@ -3,7 +3,8 @@
 The host chooses the meeting window once (.arch-meeting/capture.yaml). «Знімок» takes one frame by hand; the capture
 process (`arch-meeting capture WS --start`) takes one every few seconds and keeps it only when the window looks
 different from the last kept frame. Frames are PNG files in screens/ of the workspace; screens.jsonl is their log
-(screen/captured, screen/frame-stable) and the frame list is a fold over it.
+(screen/captured, screen/frame-stable, screen/frame-deleted) and the frame list is a fold over it. Each agent run gets
+the new stable frames once (agent-sees-frames); only the host deletes a frame.
 
 The `decide_*` functions and `frames` are pure; the rest runs the window and screenshot tools.
 """
@@ -29,6 +30,9 @@ WINDOW = f"{px.STATE}/capture.yaml"
 EVERY_S = 5                # seconds between the capture process's shots
 THRESHOLD = 0.01           # share of changed pixels that makes a new frame
 STABLE_S = 6               # seconds without change after which a frame is stable
+AGENT_FRAMES = 2           # at most this many new frames go to one agent run as images; older ones are named
+AGENT_PX = 1600            # the longer side of the copy the agent gets
+THUMBS = 6                 # thumbnails in the panel
 NO_WINDOW = "no window chosen; use «Вибрати вікно»"
 WINDOW_GONE = "вікно зустрічі закрито — виберіть вікно знову"
 COMMANDS = {"linux": "import -window {window} {file}", "macos": "screencapture -x -l {window} {file}"}
@@ -124,6 +128,18 @@ def decide_tick(state: dict, command: dict) -> list[dict]:
     return [{"type": "capture/tick-skipped", "reason": "unchanged", "threshold": f"{THRESHOLD:.0%}"}]
 
 
+def decide_delete(state: dict, command: dict) -> list[dict]:
+    """state: frames; command: frame, by (host, or an agent run), client."""
+    px._local(command.get("client"))
+    if command.get("by", "host") != "host":
+        raise DomainError("forbidden", "only the host deletes a frame")
+    f = state["frames"].get(command.get("frame"))
+    if not f or f.get("deleted"):
+        raise DomainError("not-found", f"no frame {command.get('frame')}")
+    return [{"type": "screen/frame-deleted", "frame": f["frame"], "file": f.get("file"), "file_removed": True,
+             "sources_show": f"{f['frame']} (видалено)"}]
+
+
 # --- read model: the frames, from screens.jsonl ------------------------------------------------------------------
 
 def frames(log: list[dict]) -> dict[str, dict]:
@@ -135,19 +151,33 @@ def frames(log: list[dict]) -> dict[str, dict]:
             out[e["frame"]] = {"stable": True, **{k: v for k, v in e.items() if k not in ("type", "replaced")}}
         elif e.get("type") == "screen/frame-stable" and e.get("frame") in out:
             out[e["frame"]]["stable"] = True
+        elif e.get("type") == "screen/frame-deleted" and e.get("frame") in out:
+            out[e["frame"]]["deleted"] = True
     return out
+
+
+def live(fr: dict[str, dict]) -> list[dict]:
+    """The frames not deleted, oldest first."""
+    return [f for f in fr.values() if not f.get("deleted")]
+
+
+def for_agent(fr: dict[str, dict], sent: set[str]) -> list[dict]:
+    """Stable frames no run has been given yet, oldest first."""
+    return [f for f in live(fr) if f.get("stable", True) and f["frame"] not in sent]
 
 
 def last_number(fr: dict[str, dict]) -> int:
     return max((int(f[2:]) for f in fr if f[2:].isdigit()), default=0)
 
 
-def view(window: dict, snap: dict, last_frame: int) -> dict:
+def view(window: dict, snap: dict, fr: dict[str, dict]) -> dict:
     """What the panel and `capture --status` say. window: capture.yaml; snap: the capture process's pid record,
-    alive, status, log_tail."""
+    alive, status, log_tail; fr: the frames. Thumbnails: the latest frames, newest first."""
     rec, status, title = snap.get("record"), snap.get("status") or {}, window.get("title")
-    base = {"window": window.get("window"), "title": title, "on": False, "frames": last_frame, "pid": None,
-            "error": None}
+    shown = live(fr)
+    base = {"window": window.get("window"), "title": title, "on": False, "frames": len(shown), "pid": None,
+            "error": None, "thumbs": [{"frame": f["frame"], "at": (f.get("at") or "")[11:], "stable": f.get("stable")}
+                                      for f in shown[::-1][:THUMBS]]}
     if snap.get("alive"):
         return {**base, "on": True, "pid": rec["pid"], "state": f"стежить за «{title}» кожні {rec.get('every_s')} с"}
     if rec:
@@ -201,6 +231,16 @@ def shoot(args: list[str], cwd: Path, file: Path) -> None:
     run = _run(args, 30, cwd)
     if run.returncode or not file.is_file():
         raise DomainError("failed", f"{args[0]}: {run.stderr.strip() or 'no screenshot written'}")
+
+
+def scaled(src: Path, dst: Path, longest: int = AGENT_PX) -> Path:
+    """A copy whose longer side is at most `longest` pixels (made once)."""
+    if not dst.is_file():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        with Image.open(src) as img:
+            img.thumbnail((longest, longest))
+            img.save(dst)
+    return dst
 
 
 def changed_share(a: Path, b: Path, size: tuple[int, int] = (160, 90)) -> float:
