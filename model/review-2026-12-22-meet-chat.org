@@ -1,0 +1,144 @@
+#+TITLE: Event model review — arch-meeting: sending chosen items to the Google Meet chat
+#+DATE: 2026-12-22
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+#+TODO: OPEN | DECIDED
+
+Model: [[file:event-model.yaml]], new chapter =meet=, eight slices. Nothing here is implemented yet.
+
+Approved 2026-12-22
+
+* What changes, in one paragraph
+
+Request of 2026-12-22: an optional integration with Google Meet. While it is on, the host can send an agent's
+proposal, a comment, a decision or a picture to the chat of the call with a button, and can let chosen kinds go by
+themselves; the automatic part is a checkbox, off by default. From now on the panel has a card «Чат Meet». Once it is
+switched on, every advice item, section item and diagram gets «Надіслати в Meet»; the host sees the exact text, may
+edit it, and sends. The item then shows «у чаті 10:31». Switched off, the board looks as it does today.
+
+* What Google offers (checked 2026-12-22)
+
+| Way | Works for | Verdict |
+|-----+-----------+---------|
+| Meet REST API | nothing: no method sends a chat message; it only sets who may write in the chat | not possible |
+| Google Chat API | calls with continuous meeting chat; its messages live in a Google Chat conversation | our own organisation's calls at best; see below |
+| Extension in the host's Meet tab | any call where the host can type in the chat | proposed (D2) |
+| Paste with =xdotool= | Linux X11 only, takes over the keyboard and mouse during the call | not proposed |
+| A bot that joins the call | any call | a stranger in the customer's call, and a paid or self-run service; not proposed |
+
+- Since 10.11.2025 the in-call chat can be a Google Chat conversation. A guest from outside the organiser's
+  organisation has it only while in the call, so the Chat API cannot be relied on for calls a partner or a customer
+  organises. Whether it can post into our own calls' conversations was not tested.
+- Pictures and files can be shared in this chat, but Google says that pictures sent by internal users may be
+  unavailable to external participants. Continuous chat needs a Calendar meeting with at most 200 invited guests.
+- Sources: [[https://support.google.com/meet/answer/9308979][Meet help: chat with Google Meet]],
+  [[https://workspaceupdates.googleblog.com/2025/11/continue-conversations-google-chat-google-meet.html][Workspace Updates, November 2025]],
+  [[https://developers.google.com/workspace/meet/api/reference/rest/v2/spaces][Meet REST v2: spaces]],
+  [[https://developers.google.com/workspace/chat/create-messages][Chat API: create messages]].
+
+* Decisions
+
+** ACCEPTED D1 The board gets an optional Meet chat integration; this replaces D29 of 2026-12-14
+On 14.12 the host rejected posting to the chat (D25: "makes no sense, I can already copy it") and accepted D29, "No
+meeting-chat feature", in [[file:review-2026-12-14-copilot-ideas-c4.org][that review]]. This request reverses it. What it adds over copying: one click instead of four steps
+during a live talk, a record of what the call has seen, and pictures. The integration is off for every new meeting,
+also in a series, because the participants change. Agent recommendation: accept.
+
+** ACCEPTED D2 Messages go through a small browser extension in the host's own Meet tab
+The extension runs only on =meet.google.com=, asks the board on =127.0.0.1= for the next message, types it into the
+chat as the host and reports the result. It works for calls organised by others and needs no Google Cloud project or
+company administrator. The price: Google changes the Meet page without notice, so sending can break until the
+extension is updated; the item then says «не надіслано» and copying still works. Before building the rest, a trial in
+a test call has to show that text and a picture can be sent this way; if it fails, this review comes back.
+Alternative: the Chat API, for our own organisation's calls only. Agent recommendation: accept, with the trial first.
+
+** ACCEPTED D3 The button opens a preview with the exact, editable text; private fields never go
+The message is the kind and the text («Питання: …», «Рішення: …», «Доручення: … — власник, до дати») in the meeting's
+language. Evidence, sources, file paths, the author and the transcript stay on the board. An unconfirmed decision goes
+as «Пропозиція рішення». Editing changes the message only, not the item. Alternative: send at once without a preview;
+one click less, but a sent message cannot be reliably taken back. Agent recommendation: accept.
+
+** ACCEPTED D4 Automatic sending is a separate checkbox with the kinds under it, off by default
+The request says "for every proposal of the agent". Advice is written for our side: risks and gaps often say what the
+customer should not read. So the host picks the kinds; none is picked in advance. Decisions go automatically only once
+the host has pressed «Погоджено». Only items made after the switch are sent, never the backlog. Pictures are never
+automatic. Agent recommendation: accept, and start with questions and agreed decisions.
+
+** ACCEPTED D5 An automatic message waits ten seconds, with «Не надсилати» beside it
+The 14.12 review said "never automatic: a wrong item in a customer's chat cannot be taken back". The delay is the
+answer to that: the host sees the message and can stop it. Alternative: send at once. Agent recommendation: accept.
+
+** ACCEPTED D6 A forbidden term stops a message
+=agent.forbidden_terms= only warn in =arch-meeting check=. For the chat they block: a manual message is refused until
+the text is changed, an automatic one is held for the host. Agent recommendation: accept.
+
+** ACCEPTED D7 A message is never repeated by itself, and never queued without a linked call
+When the extension does not report back, the item says «перевірте чат»; the host decides. This can lose a message but
+cannot post it twice. Messages are bound to the call they were made for. Agent recommendation: accept.
+
+** ACCEPTED D8 Only the host sends; the extension is paired with the board by a code
+The headless agent and an attached session cannot send or change the switches. The code keeps other web pages open in
+the same browser from reading the messages or posting as the host. Agent recommendation: accept.
+
+** ACCEPTED D9 Pictures: diagrams as PNG, screen frames only with a warning
+A diagram the customer may already see on the board goes with its title. A screen frame can contain notifications or
+other windows, so its preview shows it with a warning. Files other than pictures are left out. External participants may
+not see pictures; for them the stage or the exported page stays the reliable way. Agent recommendation: accept.
+
+* Slices to review [0/8]
+
+- [X] =set-meet-sending= — the switch, automatic kinds, off again in the next meeting
+- [X] =link-meet-tab= — pairing the extension, one call at a time
+- [X] =preview-meet-message= — the exact text per kind, what stays private, pictures
+- [X] =send-to-meet= — the manual button, the edit, refusals
+- [X] =auto-send-to-meet= — which items go by themselves and which do not
+- [X] =cancel-meet-message= — «Не надсилати»
+- [X] =deliver-meet-message= — what the extension reports; no silent repeats
+- [X] =show-meet-messages= — the card and the mark on each item
+
+* Open questions
+
+** DECIDED Q1 Which browser do you use for calls?
+Chrome, Chromium, Edge and Brave can share one extension; Firefox needs its own build. Agent recommendation: Chromium
+browsers first.
+*** Answer
+Vivaldi, Firefox, Chrome, Chromium. 99% of my own workflow is Vivaldi but support for firefox based browsers makes sense
+
+** DECIDED Q2 Should the chat say that a message comes from the assistant?
+Messages appear under your name. Options: (a) as they are; (b) automatic ones start with a mark such as «[асистент]»;
+(c) all of them do. Agent recommendation: (b), because you have not read those word for word.
+*** Answer
+yes.
+
+** DECIDED Q3 Is Slack needed too?
+Some calls are Slack huddles. The slices would mostly stay, the delivery would differ. Agent recommendation: not now.
+*** Answer
+yes, makes sense but for that specific case I can personally use emacs-slack and gateway via emacs client, nothing else needs to be planned atm
+
+* Scenarios added after the answers (2026-12-22)
+
+- Q1 (Vivaldi, Firefox, Chrome, Chromium): =link-meet-tab= gets a Firefox scenario. One extension source for both
+  families; Vivaldi is tried and supported first, Firefox next, in step 2 of the order below.
+- Q2 (yes): read as option (b), the recommended one. An automatic message starts with «[асистент]», in an English
+  meeting with «[assistant]»; a message the host previewed and sent goes without the mark. =auto-send-to-meet=: two
+  scenarios changed, one new.
+- Q3 (Slack through the host's own emacs-slack): nothing to model; Slack stays outside this feature.
+
+* Information completeness
+
+| Field | Source | Gap |
+|-------+--------+-----|
+| item of an advice message | =advice.yaml= | advice has no id today: new advice gets =a-N=; older advice is numbered when first sent |
+| kind label, language | the advice kind or section; =board.yaml= =language= | none |
+| owner and date of an action item | the section item | «?» is left out of the message |
+| meeting code, chat available | the extension, from the Meet page | to be shown in the trial (D2) |
+| longest message, pictures by paste | the Meet page | to be measured in the trial (D2) |
+| PNG of a diagram | the board has SVG only | needs a conversion; the browser can do it, no new dependency |
+
+* Order of work after approval
+
+1. [@1]  The trial from D2 in a test call: one text, one long text, one picture; with a guest from outside.
+2. [@2]  =set-meet-sending=, =link-meet-tab=, =preview-meet-message=, =send-to-meet=, =deliver-meet-message=,
+   =show-meet-messages= for text. This is already useful alone.
+3. [@3]  =auto-send-to-meet= and =cancel-meet-message=.
+4. [@4]  Pictures.

@@ -92,6 +92,18 @@ SECTION_TITLES_EN = {
     "out-of-scope": "Out of scope", "timeline": "Timeline", "impact": "Impact", "causes": "Causes",
     "actions": "Actions"}
 
+# what a message in the call's chat starts with (review 2026-12-22-meet-chat D3)
+MEET = {
+    "uk": {"advice": {"suggestion": "Пропозиція", "risk": "Ризик", "question": "Питання", "argument": "Аргумент",
+                      "answer": "Відповідь", "gap": "Розбіжність"},
+           "decision": "Рішення", "proposal": "Пропозиція рішення", "action": "Доручення", "until": "до",
+           "auto": {"question": "питання", "suggestion": "пропозиції", "risk": "ризики", "argument": "аргументи",
+                    "answer": "відповіді", "gap": "розбіжності", "agreed-decision": "погоджені рішення",
+                    "action-item": "доручення"}},
+    "en": {"advice": {"suggestion": "Suggestion", "risk": "Risk", "question": "Question", "argument": "Argument",
+                      "answer": "Answer", "gap": "Gap"},
+           "decision": "Decision", "proposal": "Proposed decision", "action": "Action item", "until": "by"}}
+
 
 def language_of(board: dict | None) -> str:
     lang = (board or {}).get("language")

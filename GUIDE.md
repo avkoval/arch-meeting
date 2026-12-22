@@ -221,6 +221,14 @@ In the agent panel, check the **Проєкт** card: the tracker without an erro
   --status`. Frames stay in `screens/` of the workspace; they are not on the customer stage or in the export. The
   latest ones show as thumbnails under the buttons; ✕ deletes one. The agent gets each new stable frame once (the
   newest two as images), draws what it shows and cites it as `s-N` in the item's sources («екран 10:03:12»).
+- **Send an item to the Meet chat** (optional, off in every new meeting). Tick **Надсилання увімкнено** in the card
+  **Чат Meet**; every advice and section item then has **Надіслати в Meet**. It opens the exact text («Питання: …»),
+  which you can edit before **Надіслати**; evidence and sources are never included, and a term from
+  `agent.forbidden_terms` stops the message. The item then shows «у чаті 10:31», or why it was not sent. Once per
+  browser: open `vivaldi://extensions` (or `chrome://extensions`), turn on developer mode, load the unpacked folder
+  `extension/` of this repository, reload the Meet tab, and paste the code from the card into the extension's
+  popup (with the board's port when it is not 8790). It works with Meet's own chat box («In-call messages»); a call with
+  continuous chat (Google Chat inside Meet) is not supported yet: the item says «chat box not found».
 - **The agent and listening are separate processes.** Restarting the board (Ctrl-C, `serve` again) does not stop them;
   the panel shows them again. The agent can run without listening (typed requests only), and listening without the
   agent (lines wait in `transcript.md`; the agent catches up when started). `arch-meeting agent WS --start | --stop |
@@ -298,4 +306,5 @@ with the project if the team wants it there.
 | No project card | the workspace is outside the project: `serve WS --project PROJECT` |
 | `voice-to-clip не знайдено` | install voice-to-clip, or feed lines by hand: `arch-meeting hear "[10:02] Them: …"` |
 | Attaching a session is refused | **Відключити** in the agent panel, then reconnect |
+| «Дзвінок не підключено» in **Чат Meet** | the extension's popup says why: a wrong code, another port, or the Meet tab was not reloaded |
 | A diagram shows as source text | `arch-meeting check WS` lists the errors |

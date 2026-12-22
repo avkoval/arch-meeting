@@ -91,6 +91,9 @@ On the page:
   the line this workspace stopped at, or from the first line of a recording new to it. **Записувати і слухати**
   (`--record`) starts a new `voice-to-clip --meeting` recording. **Не слухати** (`--stop`) leaves the recording running;
   **Зупинити запис** (`--stop --stop-recording`) ends it too. `arch-meeting listen WS --status` shows the state.
+- **Чат Meet** (off by default) sends an advice or section item to the chat of the Google Meet call: «Надіслати в Meet»
+  shows the exact text first. A small browser extension in `extension/` types it in the host's own tab; it talks only
+  to the board on this computer. Setup: [GUIDE.md](GUIDE.md), «During the meeting».
 - **Екран зустрічі** keeps screenshots of the call window, where shared screens and drawings show up. **Вибрати вікно**
   (`arch-meeting capture WS --choose`), then a click on the Meet / Slack / Teams / Zoom window, kept in
   `.arch-meeting/capture.yaml`. **Знімок** (`--shot`) takes one frame; **Стежити за вікном** (`--start [--every 5]`)

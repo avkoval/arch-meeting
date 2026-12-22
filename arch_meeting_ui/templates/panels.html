@@ -36,7 +36,7 @@
   <section id="v-{{ sec.id }}" class="variant section" data-show="!$cmp && $tab == '{{ sec.id }}'">
     <header class="vhead"><h1>{{ sec.title }}{% if sec.extra %} <span class="muted small">(з попереднього типу зустрічі)</span>{% endif %}</h1>
       <button class="btn ghost sm" title="Показати цей розділ на екрані для Замовника (/stage)" data-on:click="@post('/stage/select/section/{{ sec.id }}')">На екран</button></header>
-    {{ section_items(sec, board=True) }}
+    {{ section_items(sec, board=True, meet=meet) }}
   </section>
   {% endfor %}
 </main>

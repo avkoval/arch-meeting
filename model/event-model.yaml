@@ -132,6 +132,13 @@ glossary:
     blockers, open-questions, risks, defects
   carried item: an open item of an earlier meeting of the same series, shown in the new meeting; it stays in the
     meeting it was said in, and closing it anywhere writes the status there
+  meet sending: the optional integration that posts chosen items into the chat of the Google Meet call; off until the
+    host switches it on for this meeting. Kept with the automatic kinds in .arch-meeting/meet.yaml
+  meet link: the browser extension in the host's own Meet tab; it takes messages from the board on this computer,
+    types them into the call's chat as the host and reports what happened
+  meet message: the exact text (and optionally one picture) sent to the chat, m-N, with the item it came from; one
+    line per event in .arch-meeting/meet.jsonl, so the board knows what the call has already seen
+  advice id: a-N, given to every new advice item, so that a message can name the advice it came from
   related item: an open item of another series whose tags include one of this series' topic tags
   tag list: the fixed tags of a meetings home; the agent tags items only from it, the host adds new tags
   project instructions: a file of the project named in agent.instructions of its settings (e.g. meetings/AGENTS.md);
@@ -162,6 +169,7 @@ chapters:
   - {id: bundle, title: Diagram sources for the customer}
   - {id: series, title: Meeting series and open items}
   - {id: capture, title: Screen capture}
+  - {id: meet, title: Sending to the Meet chat}
 
 screens:
   board:
@@ -197,6 +205,17 @@ screens:
       }
       @endsalt
 
+  meet-preview:
+    mockup: |
+      @startsalt
+      {+
+        <b>Надіслати в чат Meet
+        {+ Питання: чи черга між API і складом | обов'язкова з першого етапу?  }
+        { [X] додати картинку | containers (PNG) }
+        <color:Gray>Побачать усі учасники дзвінка abc-defg-hij
+        { [Надіслати] | [Скасувати] }
+      }
+      @endsalt
   open-items:
     mockup: |
       @startsalt
@@ -3708,3 +3727,299 @@ slices:
       - name: without forbidden terms nothing is checked
         given: [{type: advice/given, text: 'за фронтенд відповідає Northwind'}]
         then: {printed: [], exit: 0}
+
+  # ── Sending to the Meet chat (review 2026-12-22-meet-chat) ───────────────────────────────────────────────────────
+  - id: set-meet-sending
+    chapter: meet
+    type: state-change
+    screen: board
+    command: meet/set-sending
+    route: 'panel: card «Чат Meet» — «Надсилання увімкнено», «Автоматично» and the kinds under it'
+    events: [meet/sending-set]
+    gwt:
+      - name: the host switches the integration on for this meeting; automatic sending stays off
+        given: []
+        when: {type: meet/set-sending, enabled: true}
+        then: [{type: meet/sending-set, enabled: true, auto: false, kinds: [], written_to: .arch-meeting/meet.yaml}]
+      - name: the host switches automatic sending on for questions and agreed decisions
+        given: [{type: meet/sending-set, enabled: true, auto: false}]
+        when: {type: meet/set-sending, auto: true, kinds: [question, agreed-decision], at: '10:20:00'}
+        then: [{type: meet/sending-set, enabled: true, auto: true, kinds: [question, agreed-decision],
+                from: '10:20:00'}]
+      - name: automatic sending without a kind is refused
+        given: [{type: meet/sending-set, enabled: true, auto: false}]
+        when: {type: meet/set-sending, auto: true, kinds: []}
+        then_error: invalid
+      - name: automatic sending cannot be on while the integration is off
+        given: []
+        when: {type: meet/set-sending, enabled: false, auto: true, kinds: [question]}
+        then_error: conflict
+      - name: a new meeting of the series starts with the integration off
+        given:
+          - {type: meet/sending-set, workspace: acme-arch/2026-12-22_10.00, enabled: true, auto: true, kinds: [question]}
+          - {type: meeting/started, workspace: acme-arch/2026-12-29_10.00}
+        when: {type: meet/set-sending, workspace: acme-arch/2026-12-29_10.00, enabled: true}
+        then: [{type: meet/sending-set, workspace: acme-arch/2026-12-29_10.00, enabled: true, auto: false, kinds: []}]
+      - name: only the host changes it, on this computer; the agent cannot
+        given: []
+        when: {type: meet/set-sending, enabled: true, by: agent run 9}
+        then_error: forbidden
+
+  - id: link-meet-tab
+    chapter: meet
+    type: translation
+    command: meet/link
+    route: the browser extension in the Meet tab calls the board on 127.0.0.1
+    events: [meet/tab-linked, meet/tab-unlinked]
+    gwt:
+      - name: the host pairs the extension once and the open call is linked
+        given: [{type: meet/sending-set, enabled: true}]
+        when: {type: meet/link, token: the pairing code shown on the panel, meeting_code: abc-defg-hij, chat: available}
+        then: [{type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}]
+      - name: Firefox links the same way as Vivaldi, Chrome and Chromium
+        given: [{type: meet/sending-set, enabled: true}]
+        when: {type: meet/link, token: the pairing code shown on the panel, meeting_code: abc-defg-hij, chat: available,
+               browser: firefox}
+        then: [{type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available, browser: firefox}]
+      - name: a call whose chat is closed to this participant is linked and says so
+        given: [{type: meet/sending-set, enabled: true}]
+        when: {type: meet/link, token: the pairing code shown on the panel, meeting_code: abc-defg-hij, chat: disabled}
+        then: [{type: meet/tab-linked, meeting_code: abc-defg-hij, chat: disabled}]
+      - name: the host leaves the call and the link ends
+        given: [{type: meet/tab-linked, meeting_code: abc-defg-hij}]
+        when: {type: meet/link, meeting_code: abc-defg-hij, left: true}
+        then: [{type: meet/tab-unlinked, meeting_code: abc-defg-hij}]
+      - name: a second call does not take over a linked one
+        given: [{type: meet/tab-linked, meeting_code: abc-defg-hij}]
+        when: {type: meet/link, token: the pairing code shown on the panel, meeting_code: xyz-abcd-efg}
+        then_error: conflict
+      - name: a page without the pairing code is refused
+        given: [{type: meet/sending-set, enabled: true}]
+        when: {type: meet/link, token: wrong, meeting_code: abc-defg-hij}
+        then_error: forbidden
+
+  - id: preview-meet-message
+    chapter: meet
+    type: state-view
+    screen: meet-preview
+    read_model: meet-preview
+    route: '«Надіслати в Meet» on an advice item, a section item, a diagram or a screen frame'
+    events: [advice/given, section/item-added, decision/confirmed, diagram/rendered, screen/frame-stable]
+    gt:
+      - name: an advice item becomes its kind and text; evidence, sources and author stay private
+        given: [{type: advice/given, advice: a-12, kind: question, text: 'Чи черга обов''язкова з першого етапу?',
+                 evidence: ['docs/requirements.org:L42'], sources: [t-140], by: agent run 9}]
+        params: {item: a-12}
+        then: {text: 'Питання: Чи черга обов''язкова з першого етапу?', picture: null}
+      - name: a decision the host has not confirmed is marked as a proposal
+        given: [{type: section/item-added, section: decisions, item: i-3, text: Черга між API і складом}]
+        params: {item: decisions/i-3}
+        then: {text: 'Пропозиція рішення: Черга між API і складом'}
+      - name: a confirmed decision and an action item with its owner and date
+        given:
+          - {type: section/item-added, section: decisions, item: i-3, text: Черга між API і складом}
+          - {type: decision/confirmed, item: i-3}
+          - {type: section/item-added, section: action-items, item: i-5, text: Описати API складу, owner: Денис,
+             due: 2026-12-29}
+        params: {items: [decisions/i-3, action-items/i-5]}
+        then: {texts: ['Рішення: Черга між API і складом', 'Доручення: Описати API складу — Денис, до 29.12.2026']}
+      - name: in an English meeting the labels are English
+        given:
+          - {type: meeting/language-chosen, language: en}
+          - {type: advice/given, advice: a-13, kind: risk, text: The queue has no owner}
+        params: {item: a-13}
+        then: {text: 'Risk: The queue has no owner'}
+      - name: a diagram is offered as a PNG with its title
+        given: [{type: diagram/rendered, variant: proposal-queue, file: 10-inside.d2, title: Черга і склад}]
+        params: {diagram: proposal-queue/10-inside.d2}
+        then: {text: 'Черга і склад', picture: 10-inside.png}
+      - name: a screen frame is private, so the preview warns before it is sent
+        given: [{type: screen/frame-stable, frame: s-6, at: '10:03:12'}]
+        params: {frame: s-6}
+        then: {text: 'Екран 10:03', picture: s-6.png, warning: 'знімок екрана може містити зайве; перегляньте його'}
+
+  - id: send-to-meet
+    chapter: meet
+    type: state-change
+    screen: meet-preview
+    command: meet/send
+    events: [meet/message-queued]
+    gwt:
+      - name: the host sends an advice item as previewed
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: advice/given, advice: a-12, kind: question, text: 'Чи черга обов''язкова з першого етапу?'}
+        when: {type: meet/send, item: a-12, text: 'Питання: Чи черга обов''язкова з першого етапу?'}
+        then: [{type: meet/message-queued, message: m-1, item: a-12, by: host,
+                text: 'Питання: Чи черга обов''язкова з першого етапу?', meeting_code: abc-defg-hij}]
+      - name: the host's edit goes to the chat; the advice on the board does not change
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: advice/given, advice: a-12, kind: question, text: 'Чи черга обов''язкова з першого етапу?'}
+        when: {type: meet/send, item: a-12, text: 'Денисе, чи потрібна черга одразу?'}
+        then: [{type: meet/message-queued, message: m-1, item: a-12, by: host, text: 'Денисе, чи потрібна черга одразу?'}]
+      - name: a diagram goes with its picture
+        given: [{type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}]
+        when: {type: meet/send, item: proposal-queue/10-inside.d2, text: Черга і склад, picture: 10-inside.png}
+        then: [{type: meet/message-queued, message: m-1, item: proposal-queue/10-inside.d2, text: Черга і склад,
+                picture: 10-inside.png, by: host}]
+      - name: a forbidden term stops the message until the text is changed
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: settings/checked, agent: {forbidden_terms: [Northwind]}}
+        when: {type: meet/send, item: a-14, text: 'Ризик: фронтенд Northwind запізнюється'}
+        then_error: 'conflict: Northwind — not for the customer''s screen'
+      - name: an item already sent is sent again only when the host says so
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/message-sent, message: m-1, item: a-12}
+        when: {type: meet/send, item: a-12, text: 'Питання: Чи черга обов''язкова з першого етапу?'}
+        then_error: conflict
+      - name: without a linked call nothing is queued for later
+        given: [{type: meet/sending-set, enabled: true}]
+        when: {type: meet/send, item: a-12, text: 'Питання: Чи черга обов''язкова з першого етапу?'}
+        then_error: conflict
+      - name: the agent and an attached session cannot send
+        given: [{type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}]
+        when: {type: meet/send, item: a-12, text: 'Питання: …', by: agent run 9}
+        then_error: forbidden
+
+  - id: auto-send-to-meet
+    chapter: meet
+    type: automation
+    read_model: meet-auto-candidates
+    command: meet/send
+    events: [meet/message-queued, meet/message-held]
+    gwt:
+      - name: a new question is queued with ten seconds for the host to stop it
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/sending-set, enabled: true, auto: true, kinds: [question], from: '10:20:00'}
+          - {type: advice/given, advice: a-15, kind: question, text: 'Хто веде довідник складів?', at: '10:21:05'}
+        when: {type: meet/send, item: a-15, by: auto}
+        then: [{type: meet/message-queued, message: m-2, item: a-15, by: auto, text: '[асистент] Питання: Хто веде довідник складів?',
+                not_before: '10:21:15'}]
+      - name: in an English meeting the mark of an automatic message is English
+        given:
+          - {type: meeting/language-chosen, language: en}
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/sending-set, enabled: true, auto: true, kinds: [question], from: '10:20:00'}
+          - {type: advice/given, advice: a-18, kind: question, text: 'Who owns the warehouse list?', at: '10:21:05'}
+        when: {type: meet/send, item: a-18, by: auto}
+        then: [{type: meet/message-queued, message: m-2, item: a-18, by: auto,
+                text: '[assistant] Question: Who owns the warehouse list?', not_before: '10:21:15'}]
+      - name: a kind the host did not choose is not sent
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/sending-set, enabled: true, auto: true, kinds: [question], from: '10:20:00'}
+          - {type: advice/given, advice: a-16, kind: risk, text: 'Черга без власника', at: '10:22:00'}
+        when: {type: meet/send, item: a-16, by: auto}
+        then: []
+      - name: items from before automatic sending was switched on are not sent
+        given:
+          - {type: advice/given, advice: a-11, kind: question, text: 'Який обсяг на добу?', at: '10:15:00'}
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/sending-set, enabled: true, auto: true, kinds: [question], from: '10:20:00'}
+        when: {type: meet/send, item: a-11, by: auto}
+        then: []
+      - name: a decision goes automatically only after the host confirms it
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/sending-set, enabled: true, auto: true, kinds: [agreed-decision], from: '10:20:00'}
+          - {type: section/item-added, section: decisions, item: i-3, text: Черга між API і складом, at: '10:21:00'}
+          - {type: decision/confirmed, item: i-3, at: '10:24:00'}
+        when: {type: meet/send, item: decisions/i-3, by: auto}
+        then: [{type: meet/message-queued, message: m-3, item: decisions/i-3, by: auto,
+                text: '[асистент] Рішення: Черга між API і складом', not_before: '10:24:10'}]
+      - name: an item with a forbidden term is held for the host
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/sending-set, enabled: true, auto: true, kinds: [question], from: '10:20:00'}
+          - {type: settings/checked, agent: {forbidden_terms: [Northwind]}}
+          - {type: advice/given, advice: a-17, kind: question, text: 'Коли Northwind здасть фронтенд?', at: '10:25:00'}
+        when: {type: meet/send, item: a-17, by: auto}
+        then: [{type: meet/message-held, item: a-17, reason: 'Northwind — not for the customer''s screen'}]
+
+  - id: cancel-meet-message
+    chapter: meet
+    type: state-change
+    screen: board
+    command: meet/cancel
+    route: 'panel: «Не надсилати» on a message that waits'
+    events: [meet/message-cancelled]
+    gwt:
+      - name: the host stops an automatic message before it leaves
+        given: [{type: meet/message-queued, message: m-2, item: a-15, by: auto, not_before: '10:21:15'}]
+        when: {type: meet/cancel, message: m-2, at: '10:21:09'}
+        then: [{type: meet/message-cancelled, message: m-2, item: a-15}]
+      - name: a message the extension has taken cannot be stopped
+        given:
+          - {type: meet/message-queued, message: m-2, item: a-15}
+          - {type: meet/message-taken, message: m-2}
+        when: {type: meet/cancel, message: m-2}
+        then_error: conflict
+
+  - id: deliver-meet-message
+    chapter: meet
+    type: automation
+    read_model: meet-outbox
+    command: meet/deliver
+    route: the browser extension takes the next message and reports the result
+    events: [meet/message-taken, meet/message-sent, meet/message-failed]
+    gwt:
+      - name: the extension types the message into the call's chat and reports it sent
+        given:
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+          - {type: meet/message-queued, message: m-1, item: a-12, text: 'Питання: …'}
+        when: {type: meet/deliver, message: m-1, seen_in_chat: true, at: '10:31:04'}
+        then: [{type: meet/message-taken, message: m-1}, {type: meet/message-sent, message: m-1, at: '10:31:04'}]
+      - name: an automatic message waits until its ten seconds are over
+        given: [{type: meet/message-queued, message: m-2, by: auto, not_before: '10:21:15'}]
+        when: {type: meet/deliver, message: m-2, at: '10:21:09'}
+        then: []
+      - name: a chat box that is not found fails the message and names the reason
+        given: [{type: meet/message-queued, message: m-1, text: 'Питання: …'}]
+        when: {type: meet/deliver, message: m-1, error: chat box not found}
+        then: [{type: meet/message-taken, message: m-1},
+               {type: meet/message-failed, message: m-1, reason: chat box not found}]
+      - name: a message taken without a result is failed as unknown and never repeated by itself
+        given:
+          - {type: meet/message-queued, message: m-1}
+          - {type: meet/message-taken, message: m-1, at: '10:31:00'}
+        when: {type: meet/deliver, message: m-1, timeout: 15 s}
+        then: [{type: meet/message-failed, message: m-1, reason: 'unknown: check the chat before sending again'}]
+      - name: a message queued for one call is not delivered to another
+        given:
+          - {type: meet/message-queued, message: m-1, meeting_code: abc-defg-hij}
+          - {type: meet/tab-unlinked, meeting_code: abc-defg-hij}
+          - {type: meet/tab-linked, meeting_code: xyz-abcd-efg}
+        when: {type: meet/deliver, message: m-1, meeting_code: xyz-abcd-efg}
+        then_error: conflict
+
+  - id: show-meet-messages
+    chapter: meet
+    type: state-view
+    screen: board
+    read_model: meet-messages
+    events: [meet/sending-set, meet/tab-linked, meet/tab-unlinked, meet/message-queued, meet/message-held,
+             meet/message-cancelled, meet/message-taken, meet/message-sent, meet/message-failed]
+    gt:
+      - name: with the integration off the board looks as it does today
+        given: []
+        then: {card: {enabled: false}, buttons_on_items: false}
+      - name: the card names the linked call and what is sent automatically
+        given:
+          - {type: meet/sending-set, enabled: true, auto: true, kinds: [question]}
+          - {type: meet/tab-linked, meeting_code: abc-defg-hij, chat: available}
+        then: {card: {enabled: true, call: abc-defg-hij, auto: [питання]}, buttons_on_items: true}
+      - name: every item shows what happened to it
+        given:
+          - {type: meet/sending-set, enabled: true}
+          - {type: meet/message-sent, message: m-1, item: a-12, at: '10:31:04'}
+          - {type: meet/message-failed, message: m-2, item: a-15, reason: chat box not found}
+          - {type: meet/message-held, item: a-17, reason: 'Northwind — not for the customer''s screen'}
+        then: {items: {a-12: 'у чаті 10:31', a-15: 'не надіслано: chat box not found',
+                       a-17: 'затримано: Northwind — not for the customer''s screen'}}
+      - name: the messages are private; the stage and the export do not show them
+        given: [{type: meet/message-sent, message: m-1, item: a-12}]
+        then: {stage: no messages, export: no messages, bundle: no messages}

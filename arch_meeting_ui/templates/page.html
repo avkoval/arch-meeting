@@ -11,7 +11,7 @@
   (() => { try { const t = localStorage.getItem('am-theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {} })();
 </script>
 </head>
-<body data-signals="{tab: '{{ first }}', cmp: false, left: '{{ left }}', right: '{{ right }}', zoom: '', zl: 0, _drag: null, ask: '', think: false, flash: '', beat: 0, quiet: {{ quiet }}, batch: {{ batch }}, ctxk: {{ ctxk }}, _side: true, _onlytab: false, _src: false}"
+<body data-signals="{tab: '{{ first }}', cmp: false, left: '{{ left }}', right: '{{ right }}', zoom: '', zl: 0, _drag: null, ask: '', think: false, flash: '', beat: 0, meetitem: '', meettext: '', meetsent: false, meeterr: '', quiet: {{ quiet }}, batch: {{ batch }}, ctxk: {{ ctxk }}, _side: true, _onlytab: false, _src: false}"
       data-init="(h => h && ($tab = h))(decodeURIComponent(location.hash.slice(1))); try { $_side = localStorage.getItem('am-side') != '0' } catch (e) {}"
       data-effect="history.replaceState(null, '', '#' + $tab); try { localStorage.setItem('am-side', $_side ? '1' : '0') } catch (e) {}"
       data-on:keydown__window.capture="!$zoom && !evt.ctrlKey && !evt.metaKey && !evt.altKey && !['TEXTAREA', 'INPUT', 'SELECT'].includes(evt.target.tagName) && 'AaФф'.includes(evt.key) && evt.key.length == 1 && (evt.preventDefault(), $_side = !$_side)"
@@ -38,6 +38,17 @@
 <div class="layout">
   {% include "panels.html" %}
   {% include "side.html" %}
+</div>
+<div class="meetbox" data-show="$meetitem" style="display: none" data-on:keydown="evt.key == 'Escape' && ($meetitem = '')">
+  <div class="meetform">
+    <h2>Надіслати в чат Meet</h2>
+    <textarea rows="6" maxlength="4000" data-bind:meettext></textarea>
+    <p class="muted small">Побачать усі учасники дзвінка. Зміни стосуються лише повідомлення, не дошки.</p>
+    <p class="err small" data-show="$meetsent">Це вже є в чаті; буде надіслано ще раз.</p>
+    <p class="err" data-show="$meeterr" data-text="$meeterr"></p>
+    <div class="row"><button class="btn primary" data-on:click="@post('/meet/send')">Надіслати</button>
+      <button class="btn" data-on:click="$meetitem = ''">Скасувати</button></div>
+  </div>
 </div>
 <div hidden data-init="@get('/updates', {openWhenHidden: true})"></div>
 </body>

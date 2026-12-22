@@ -20,6 +20,7 @@ import importlib.metadata
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import signal
@@ -42,6 +43,7 @@ import mcp_inbox
 import meeting_types as mt
 import processes as px
 import language as lg
+import meet
 import lanes as ln
 import project as pj
 import providers as pv
@@ -335,14 +337,18 @@ def check(ws: Path) -> int:
     return 1 if bad else 0
 
 
+def forbidden_terms(ws: Path) -> list[str]:
+    folder = project_of(ws, read_yaml(ws / "board.yaml", {}) or None)
+    try:
+        return pj.forbidden_terms(pj.read_settings(Path(folder))) if folder else []
+    except DomainError:
+        return []
+
+
 def forbidden_term_warnings(ws: Path) -> list[str]:
     """warn-forbidden-terms: where agent.forbidden_terms of the linked project stand on the board — sections,
     variants (variant.yaml and diagram sources) and advice; the transcript and the requests are not checked."""
-    folder = project_of(ws, read_yaml(ws / "board.yaml", {}) or None)
-    try:
-        terms = pj.forbidden_terms(pj.read_settings(Path(folder))) if folder else []
-    except DomainError:
-        terms = []
+    terms = forbidden_terms(ws)
     if not terms:
         return []
     files = [ws / "advice.yaml", *sorted((ws / "sections").glob("*.yaml")),
@@ -368,7 +374,7 @@ env.globals.update(
                   "answer": "відповідь", "gap": "розбіжність"},
     ITEM_LABEL={"open": "відкрито", "done": "виконано", "dropped": "знято"},
     TYPES=mt.TYPES, ITEM_STATUSES=mt.ITEM_STATUSES,
-    STATUSES=STATUSES,
+    advice_id=meet.advice_id, STATUSES=STATUSES,
     fresh=lambda ts, seconds=180: time.time() - ts < seconds,
 )
 
@@ -1973,6 +1979,75 @@ def shoot_screen(ws: Path, client: str | None = None, at: str | None = None) -> 
     return events
 
 
+# --- the Meet chat (chapter `meet`) -----------------------------------------------------------------------------------
+
+def meet_events(ws: Path) -> list[dict]:
+    return read_jsonl(state_dir(ws) / meet.LOG)
+
+
+def meet_sending(ws: Path) -> dict:
+    return {**meet.OFF, **read_yaml(state_dir(ws) / meet.SETTINGS, {})}
+
+
+def meet_state(ws: Path) -> dict:
+    return meet.state_of(meet_events(ws), meet_sending(ws))
+
+
+def meet_append(ws: Path, events: list[dict]) -> list[dict]:
+    for e in events:
+        append_jsonl(state_dir(ws) / meet.LOG, e)
+    return events
+
+
+def meet_set_sending(ws: Path, command: dict) -> list[dict]:
+    with state_lock(ws):
+        events = meet.decide_set_sending(meet_state(ws), {**command, "at": now()})
+        write_state(state_dir(ws) / meet.SETTINGS, {k: events[0][k] for k in ("enabled", "auto", "kinds", "from")
+                                                    if k in events[0]})
+    append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text":
+                                    f"надсилання в чат Meet {'увімкнено' if events[0]['enabled'] else 'вимкнено'}"})
+    return events
+
+
+def meet_preview(ws: Path, ref: str) -> dict:
+    data = load(ws)
+    section, item = meet.find(data, ref)
+    return {"text": meet.text_of(section, item, data["language"]), "picture": None}
+
+
+def meet_send(ws: Path, command: dict) -> list[dict]:
+    with state_lock(ws):
+        return meet_append(ws, meet.decide_send({**meet_state(ws), "terms": forbidden_terms(ws)},
+                                                {**command, "at": now()}))
+
+
+def meet_extension(ws: Path, body: dict) -> tuple[dict, list[dict]]:
+    """One word from the extension: the call it stands in, the result of the last message; the answer is the next
+    message. What it does not name it does not change."""
+    code = meet.pairing_code()
+    if not secrets.compare_digest(str(body.get("token")), code):
+        raise DomainError("forbidden", "wrong pairing code")
+    with state_lock(ws):
+        events = []
+        if isinstance(body.get("result"), dict):          # also when sending was switched off meanwhile
+            r = {k: body["result"].get(k) for k in ("message", "seen_in_chat", "error")}
+            events += meet_append(ws, meet.decide_deliver(meet_state(ws), {**r, "at": now()}))
+        events += meet_append(ws, meet.decide_link({**meet_state(ws), "code": code}, body))
+        state, m = meet_state(ws), None
+        if state["link"] and not body.get("left") and (m := meet.next_message(state)):
+            taken = meet_append(ws, meet.decide_deliver(state, {"message": m["message"], "at": now(),
+                                                                "meeting_code": state["link"]["meeting_code"]}))
+            events += taken
+            m = m if taken else None
+    return {"message": {"id": m["message"], "text": m["text"]} if m else None}, events
+
+
+def meet_overdue(ws: Path, silent_s: float) -> list[dict]:
+    age = lambda at: time.time() - time.mktime(time.strptime(at, "%Y-%m-%d %H:%M:%S"))
+    with state_lock(ws):
+        return meet_append(ws, meet.overdue(meet_state(ws), silent_s, age))
+
+
 def start_capture(ws: Path, every_s: int | None = None, client: str | None = None) -> list[dict]:
     snap = px.snapshot(ws, "capture")
     events = cap.decide_start({"pid": (snap["record"] or {}).get("pid"), "alive": snap["alive"],
@@ -2092,6 +2167,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
     indexing = {"on": False, "msg": ""}
     stage_state = {"error": None, "seen": -1}
     startup = {"msg": ""}
+    meet_seen = {"at": time.time()}      # the browser extension's last word
     if agent_on:
         try:
             start_agent(ws, "serve", model=model, sources=sources, project=project, settings=settings)
@@ -2121,6 +2197,7 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                           "available": bool(shutil.which("voice-to-clip"))}
         data["capture"] = {**cap.view(cap.read_window(ws), px.snapshot(ws, "capture"), capture_frames(ws)),
                            "available": bool(shutil.which("xdotool"))}
+        data["meet"] = {**meet.view(meet_events(ws), meet_sending(ws)), "code": meet.pairing_code()}
         data["pending"] = agent.pending()
         who, rmodel = pv.reviewer(agent.provider, agent.settings)
         data["review"] = {"label": pv.review_label(who, rmodel), "available": pv.installed(who),
@@ -2570,6 +2647,59 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         bump()
         return DatastarResponse(SSE.patch_signals({"flash": "Показано на екрані"}))
 
+    def own_page(request: Request) -> bool:
+        """The board's own page on this computer: a page of another site can post to 127.0.0.1 as well, and its message
+        would reach the customer's chat."""
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        return (local(request) and host.rsplit(":", 1)[0] in LOCAL
+                and origin in (None, f"http://{host}"))
+
+    async def meet_host(request: Request):
+        """The card's switch, «Надіслати в Meet» (the preview) and «Надіслати»."""
+        if not own_page(request):
+            return Response(status_code=403)
+        pp, out = request.path_params, {}
+        try:
+            if "on" in pp:
+                await asyncio.to_thread(meet_set_sending, ws, {"enabled": pp["on"] == "on"})
+            elif "ref" in pp:
+                seen = await asyncio.to_thread(meet_preview, ws, pp["ref"])
+                sent = any(m["item"] == pp["ref"] and m["status"] == "sent" for m in meet_state(ws)["messages"].values())
+                out = {"meetitem": pp["ref"], "meettext": seen["text"], "meetsent": sent, "meeterr": ""}
+            else:
+                s = await read_signals(request) or {}
+                await asyncio.to_thread(meet_send, ws, {"item": str(s.get("meetitem") or ""), "text": s.get("meettext"),
+                                                        "again": bool(s.get("meetsent"))})
+                out = {"meetitem": ""}
+        except DomainError as exc:
+            out = {"meeterr": exc.message} if request.url.path == "/meet/send" else {"flash": str(exc)}
+        bump()
+        return DatastarResponse(SSE.patch_signals(out) if out else [])
+
+    async def meet_tab(request: Request):
+        """The browser extension: its background page asks every second or so while the host is in a call."""
+        if not local(request):
+            return Response(status_code=403)
+        try:
+            body = await request.json()
+            answer, events = await asyncio.to_thread(meet_extension, ws, body if isinstance(body, dict) else {})
+        except (json.JSONDecodeError, ValueError):
+            return JSONResponse({"error": "not JSON"}, status_code=400)
+        except DomainError as exc:
+            return JSONResponse({"error": exc.message}, status_code=403 if exc.category == "forbidden" else 409)
+        meet_seen["at"] = time.time()
+        if events:
+            bump()
+        return JSONResponse(answer)
+
+    async def meet_clock():
+        while True:
+            await asyncio.sleep(5)
+            if (state_dir(ws) / meet.LOG).exists() and await asyncio.to_thread(meet_overdue, ws,
+                                                                               time.time() - meet_seen["at"]):
+                bump()
+
     async def watcher():
         async for _changes in awatch(ws, watch_filter=lambda _c, p: (f"/{STATE}/" not in p
                                                                      or p.endswith((".status.json", ".pid", "/capture.yaml")))
@@ -2583,7 +2713,8 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
 
     @contextlib.asynccontextmanager
     async def lifespan(_app):
-        tasks = [asyncio.create_task(watcher()), asyncio.create_task(ticker()), asyncio.create_task(stage_publisher())]
+        tasks = [asyncio.create_task(watcher()), asyncio.create_task(ticker()), asyncio.create_task(stage_publisher()),
+                 asyncio.create_task(meet_clock())]
         yield
         for t in tasks:
             t.cancel()
@@ -2605,6 +2736,9 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
               Route("/stage/select/section/{sid}", stage_select, methods=["POST"]),
               Route("/screen/{frame}.png", screen_png),
               Route("/screen/{frame}/delete", screen_delete, methods=["POST"]),
+              Route("/meet/sending/{on}", meet_host, methods=["POST"]),
+              Route("/meet/preview/{ref:path}", meet_host, methods=["POST"]),
+              Route("/meet/send", meet_host, methods=["POST"]), Route("/meet/extension", meet_tab, methods=["POST"]),
               Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])]
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.agent = agent

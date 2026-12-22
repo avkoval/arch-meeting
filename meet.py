@@ -1,0 +1,242 @@
+"""Sending chosen items to the chat of the Google Meet call (chapter `meet`, review 2026-12-22-meet-chat).
+
+The host switches it on for one meeting (.arch-meeting/meet.yaml) and sends an item from its preview. The browser
+extension (extension/) stands in the host's own Meet tab, asks the board for the next message, types it into the chat
+and reports the result. .arch-meeting/meet.jsonl is the log; `state_of` folds it. A message is never repeated by
+itself: a wrong or a double one in a customer's chat cannot be taken back.
+
+`state_of`, `text_of`, `view` and the `decide_*` functions are pure.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import secrets
+from pathlib import Path
+
+import language as lg
+import project as pj
+from meeting_types import DomainError
+
+LOG = "meet.jsonl"
+SETTINGS = "meet.yaml"
+KINDS = ("question", "suggestion", "risk", "argument", "answer", "gap", "agreed-decision", "action-item")
+MEETING_CODE = re.compile(r"[a-z]{3}-[a-z]{4}-[a-z]{3}")
+SILENT_S = 15              # without a word from the extension: the tab is gone, a taken message has no result
+MAX_TEXT = 4000            # what Meet's own chat box takes (trial of 2026-12-22)
+WAIT_S = 30                # a message nobody has taken by then is failed, so it cannot appear much later
+UNKNOWN = "unknown: check the chat before sending again"
+OFF = {"enabled": False, "auto": False, "kinds": []}
+
+
+def pairing_code() -> str:
+    """One code per computer, so the extension is paired once; other pages in the browser do not know it."""
+    base = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state") / "arch-meeting"
+    path = base / "meet-code"
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        base.mkdir(parents=True, exist_ok=True)
+        with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write(secrets.token_hex(8))
+        return path.read_text(encoding="utf-8").strip()
+
+
+# --- state ------------------------------------------------------------------------------------------------------------
+
+def evolve(state: dict, e: dict) -> dict:
+    kind = e["type"].removeprefix("meet/")
+    if kind == "sending-set":
+        return {**state, "sending": {k: e[k] for k in ("enabled", "auto", "kinds", "from") if k in e}}
+    if kind == "tab-linked":
+        return {**state, "link": {"meeting_code": e["meeting_code"], "chat": e.get("chat")}}
+    if kind == "tab-unlinked":
+        return {**state, "link": None}
+    if kind.startswith("message-") and e.get("message"):
+        messages = state["messages"]
+        old = messages.get(e["message"], {})
+        fields = {k: v for k, v in e.items() if k != "type"}
+        return {**state, "messages": {**messages, e["message"]: {**old, **fields, "status": kind[8:]}}}
+    return state
+
+
+def state_of(events: list[dict], sending: dict | None = None) -> dict:
+    state = {"sending": sending or OFF, "link": None, "messages": {}}
+    for e in events:
+        state = evolve(state, e)
+    return state
+
+
+def _host_only(command: dict) -> None:
+    if command.get("by", "host") != "host":
+        raise DomainError("forbidden", "only the host sends to the chat")
+
+
+# --- set-meet-sending, link-meet-tab ----------------------------------------------------------------------------------
+
+def decide_set_sending(state: dict, command: dict) -> list[dict]:
+    """command: enabled, auto, kinds (each optional: what is not named stays), at, by."""
+    _host_only(command)
+    old = state["sending"]
+    enabled = bool(command.get("enabled", old["enabled"]))
+    auto = bool(command.get("auto", old["auto"] and enabled))
+    kinds = list(command.get("kinds", old["kinds"]))
+    if auto and not enabled:
+        raise DomainError("conflict", "спершу увімкніть надсилання")
+    if auto and (not kinds or set(kinds) - set(KINDS)):
+        raise DomainError("invalid", f"automatic sending needs kinds: {', '.join(KINDS)}")
+    return [{"type": "meet/sending-set", "enabled": enabled, "auto": auto, "kinds": kinds,
+             **({"from": command["at"]} if auto else {}), "written_to": f".arch-meeting/{SETTINGS}"}]
+
+
+def decide_link(state: dict, command: dict) -> list[dict]:
+    """state also has `code` (the pairing code); command: token, meeting_code, chat (available | disabled), browser,
+    or left: true when the host has left the call."""
+    link, code = state["link"], command.get("meeting_code")
+    if not command.get("left") and not secrets.compare_digest(str(command.get("token")), state["code"]):
+        raise DomainError("forbidden", "wrong pairing code")
+    if not MEETING_CODE.fullmatch(str(code)):
+        raise DomainError("invalid", "not a meeting code")
+    if command.get("left"):
+        return [{"type": "meet/tab-unlinked", "meeting_code": code}] if link and link["meeting_code"] == code else []
+    if not state["sending"]["enabled"]:
+        raise DomainError("conflict", "sending is off on the board")
+    if link and link["meeting_code"] != code:
+        raise DomainError("conflict", f"the board is linked to {link['meeting_code']}")
+    chat = "available" if command.get("chat") == "available" else "disabled"
+    if link and link["chat"] == chat:
+        return []
+    return [{"type": "meet/tab-linked", "meeting_code": code, "chat": chat,
+             **({"browser": command["browser"]} if command.get("browser") else {})}]
+
+
+# --- preview-meet-message ---------------------------------------------------------------------------------------------
+
+def advice_id(a: dict) -> str:
+    """The advice item's own `id`, else a stable one from what it says: the agent writes advice.yaml by hand."""
+    if re.fullmatch(r"[\w-]+", str(a.get("id") or "")):
+        return str(a["id"])
+    return "a-" + hashlib.sha1("\0".join(str(a.get(k)) for k in ("at", "variant", "kind", "text")).encode()).hexdigest()[:7]
+
+
+def text_of(section: str | None, item: dict, lang: str) -> str:
+    """The message for an advice item (section None) or a section item as the board shows it: its kind and text, an
+    action item also with owner and date. Evidence, sources and the author stay on the board."""
+    words = lg.MEET[lang]
+    if section is None:
+        name = words["advice"].get(item.get("kind"), words["advice"]["suggestion"])
+    elif section == "decisions":
+        name = words["proposal"] if item.get("label_key") == "proposal" else words["decision"]
+    elif section == "action-items":
+        name = words["action"]
+    else:
+        name = item["section_title"]
+    owner, due = ("" if str(item.get(k) or "?") == "?" else str(item[k]) for k in ("owner", "due"))
+    if lang == "uk":
+        due = re.sub(r"^(\d{4})-(\d\d)-(\d\d)$", r"\3.\2.\1", due)
+    tail = ", ".join(filter(None, [owner, due and f"{words['until']} {due}"])) if section == "action-items" else ""
+    return f"{name}: {str(item.get('text') or '').strip()}" + (f" — {tail}" if tail else "")
+
+
+def find(data: dict, ref: str) -> tuple[str | None, dict]:
+    """The item behind a reference: an advice id, or section/item. `data` is the board as `load` gives it."""
+    section, _, item = ref.rpartition("/")
+    if not section:
+        for a in data["advice"]:
+            if advice_id(a) == item:
+                return None, a
+    for sec in lg.relabel(data["sections"], data["language"]):
+        if sec["id"] == section:
+            for i in sec["items"]:
+                if i["id"] == item:
+                    return section, {**i, "section_title": sec["title"]}
+    raise DomainError("not-found", f"no item {ref}")
+
+
+# --- send-to-meet, deliver-meet-message -------------------------------------------------------------------------------
+
+def decide_send(state: dict, command: dict) -> list[dict]:
+    """state also has `terms` (agent.forbidden_terms); command: item, text, again, at, by."""
+    _host_only(command)
+    link, text = state["link"], str(command.get("text") or "").strip()
+    if not state["sending"]["enabled"] or not link:
+        raise DomainError("conflict", "дзвінок не підключено: відкрийте його у браузері з розширенням")
+    if link["chat"] != "available":
+        raise DomainError("conflict", f"чат дзвінка {link['meeting_code']} недоступний")
+    if not text:
+        raise DomainError("invalid", "порожнє повідомлення")
+    if len(text) > MAX_TEXT:
+        raise DomainError("invalid", f"повідомлення довше за {MAX_TEXT} знаків: {len(text)}")
+    hits = [t for _n, found in pj.term_hits(text, state.get("terms") or []) for t in found]
+    if hits:
+        raise DomainError("conflict", f"{', '.join(dict.fromkeys(hits))} — not for the customer's screen")
+    earlier = [m for m in state["messages"].values() if m.get("item") == command["item"]]
+    if any(m["status"] in ("queued", "taken") for m in earlier):
+        raise DomainError("conflict", "це повідомлення вже надсилається")
+    if any(m["status"] == "sent" for m in earlier) and not command.get("again"):
+        raise DomainError("conflict", "це вже є в чаті")
+    return [{"type": "meet/message-queued", "message": f"m-{len(state['messages']) + 1}", "item": command["item"],
+             "by": "host", "text": text, "meeting_code": link["meeting_code"],
+             **({"at": command["at"]} if command.get("at") else {})}]
+
+
+def decide_deliver(state: dict, command: dict) -> list[dict]:
+    """The extension takes a message (nothing but `message` in the command) and later reports it: seen_in_chat, error,
+    or a timeout when no report came. command: message, meeting_code, at."""
+    m = state["messages"].get(command["message"])
+    if not m:
+        raise DomainError("not-found", f"no message {command['message']}")
+    if command.get("meeting_code") and command["meeting_code"] != m.get("meeting_code"):
+        raise DomainError("conflict", f"{m['message']} is for another call")
+    if m["status"] not in ("queued", "taken") or (m.get("not_before") and command.get("at", "") < m["not_before"]):
+        return []
+    at = {"at": command["at"]} if command.get("at") else {}
+    taken = [{"type": "meet/message-taken", "message": m["message"], **at}] if m["status"] == "queued" else []
+    if command.get("seen_in_chat"):
+        return [*taken, {"type": "meet/message-sent", "message": m["message"], **at}]
+    if command.get("timeout"):
+        return [*taken, {"type": "meet/message-failed", "message": m["message"], "reason": UNKNOWN}]
+    if command.get("error"):
+        return [*taken, {"type": "meet/message-failed", "message": m["message"], "reason": str(command["error"])[:200]}]
+    return taken
+
+
+def next_message(state: dict) -> dict | None:
+    """The oldest message that waits, one at a time: nothing new while one is being typed."""
+    waiting = [m for m in state["messages"].values() if m["status"] in ("queued", "taken")]
+    return waiting[0] if waiting and waiting[0]["status"] == "queued" else None
+
+
+def overdue(state: dict, silent_s: float, age_s) -> list[dict]:
+    """What time decides: a tab that no longer asks is gone; a message without a result is unknown; one that nobody
+    took is given up. silent_s: since the extension's last word; age_s(at): seconds since that stamp."""
+    out = []
+    if state["link"] and silent_s > SILENT_S:
+        out.append({"type": "meet/tab-unlinked", "meeting_code": state["link"]["meeting_code"]})
+    for m in state["messages"].values():
+        if m["status"] == "taken" and age_s(m["at"]) > SILENT_S:
+            out.append({"type": "meet/message-failed", "message": m["message"], "reason": UNKNOWN})
+        elif m["status"] == "queued" and age_s(m["at"]) > WAIT_S:
+            out.append({"type": "meet/message-failed", "message": m["message"], "reason": "дзвінок не відповів"})
+    return out
+
+
+# --- show-meet-messages -----------------------------------------------------------------------------------------------
+
+def view(events: list[dict], sending: dict | None = None) -> dict:
+    """The card and the mark on each item (its latest message)."""
+    state = state_of(events, sending)
+    s, link = state["sending"], state["link"]
+    items = {}
+    for m in state["messages"].values():
+        at = str(m.get("at") or "")[-8:][:5]
+        items[m["item"]] = {"sent": f"у чаті {at}", "queued": "надсилається…", "taken": "надсилається…",
+                            "failed": f"не надіслано: {m.get('reason')}"}.get(m["status"], "")
+    items.update({e["item"]: f"затримано: {e['reason']}" for e in events if e["type"] == "meet/message-held"})
+    card = {"enabled": s["enabled"]}
+    if s["enabled"]:
+        card.update(call=link["meeting_code"] if link else None, chat=link["chat"] if link else None,
+                    auto=[lg.MEET["uk"]["auto"][k] for k in s["kinds"]] if s["auto"] else [])
+    return {"card": card, "buttons_on_items": s["enabled"], "items": items}

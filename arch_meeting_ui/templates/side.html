@@ -1,4 +1,4 @@
-<aside id="side" class="side" data-show="$_side">
+{% from "_section.html" import meet_button with context %}<aside id="side" class="side" data-show="$_side">
   <section class="card">
     <h2>Слухати зустріч</h2>
     {% if not listen.available %}<p class="err">voice-to-clip не знайдено на PATH</p>{% endif %}
@@ -46,6 +46,16 @@
           <button class="btn ghost small" title="Видалити знімок" data-on:click="confirm('Видалити знімок {{ f.frame }}?') && @post('/screen/{{ f.frame }}/delete')">✕</button></figcaption>
       </figure>{% endfor %}
     </div>
+    {% endif %}
+  </section>
+
+  <section class="card">
+    <h2>Чат Meet</h2>
+    <label><input type="checkbox" {% if meet.card.enabled %}checked{% endif %} data-on:change="@post(evt.target.checked ? '/meet/sending/on' : '/meet/sending/off')"> Надсилання увімкнено</label>
+    {% if meet.card.enabled %}
+    {% if meet.card.call %}<p class="muted">Дзвінок: <b>{{ meet.card.call }}</b>{% if meet.card.chat != 'available' %} · <span class="err">чат недоступний</span>{% endif %}</p>
+    {% else %}<p class="muted">Дзвінок не підключено: відкрийте його у браузері з розширенням (тека extension/).</p>{% endif %}
+    <details class="small"><summary>Код для розширення</summary><code>{{ meet.code }}</code></details>
     {% endif %}
   </section>
 
@@ -152,6 +162,7 @@
         <div class="atext">{{ a.text }}</div>
         {% if a.evidence %}<div class="muted small">підстава: {% for e in a.evidence %}<a href="/evidence?ref={{ e|urlencode }}" target="_blank">{{ e }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</div>{% endif %}
         {% if a.request %}<div class="muted small">на запит: {{ a.request }}</div>{% endif %}
+        <div>{{ meet_button(meet, advice_id(a)) }}</div>
       </li>
       {% endfor %}
     </ul>

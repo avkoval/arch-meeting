@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "arch-meeting: Meet chat",
+  "version": "0.1.0",
+  "description": "Types the messages you send from your arch-meeting board into the chat of your Google Meet call.",
+  "permissions": ["storage"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "background": {"service_worker": "background.js", "scripts": ["background.js"]},
+  "content_scripts": [{"matches": ["https://meet.google.com/*"], "js": ["chat.js", "content.js"], "run_at": "document_idle"}],
+  "action": {"default_popup": "popup.html", "default_title": "arch-meeting"},
+  "browser_specific_settings": {"gecko": {"id": "meet-chat@arch-meeting.local", "strict_min_version": "128.0"}}
+}
