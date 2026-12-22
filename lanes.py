@@ -166,10 +166,10 @@ def _order(path: Path) -> list[str]:
     return list(board.get("order") or []) if isinstance(board, dict) else []
 
 
-def _write(path: Path, data: bytes) -> None:
+def write_whole(path: Path, data: bytes) -> None:
     """A file written whole and at once: the board and the stage never read half of it."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.lane-tmp")
+    tmp = path.with_name(f".{path.name}.tmp")
     tmp.write_bytes(data)
     os.replace(tmp, path)
 
@@ -193,7 +193,7 @@ def publish(ws: Path, lane: str, run: str, base: dict[str, str]) -> list[dict]:
         else:
             for f in mine:
                 if (src / f).is_file():
-                    _write(ws / f, (src / f).read_bytes())
+                    write_whole(ws / f, (src / f).read_bytes())
                 else:
                     (ws / f).unlink(missing_ok=True)
             new_ids = [v for v in _order(src / "board.yaml") if v not in _order(ws / "board.yaml")] if board else []
@@ -203,7 +203,7 @@ def publish(ws: Path, lane: str, run: str, base: dict[str, str]) -> list[dict]:
                 line = f"order: [{', '.join(order)}]"
                 text = re.sub(r"(?m)^order:.*$", line, text, count=1) if re.search(r"(?m)^order:", text) \
                     else text.rstrip("\n") + "\n" + line + "\n"
-                _write(ws / "board.yaml", text.encode("utf-8"))
+                write_whole(ws / "board.yaml", text.encode("utf-8"))
             if mine or new_ids:
                 events.append({"type": "lane/edits-published", "lane": lane, "run": run,
                                "files": mine + (["board.yaml (order)"] if new_ids else [])})

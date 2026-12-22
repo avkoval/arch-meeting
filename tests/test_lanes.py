@@ -266,7 +266,7 @@ def test_publish(ws):
     assert events == [{"type": "lane/edits-published", "lane": "draw", "run": "d-14",
                        "files": ["sections/decisions.yaml", "variants/as-is-live/02-containers.d2"]}]
     assert "Черга -> Склад" in (ws / "variants" / "as-is-live" / "02-containers.d2").read_text(encoding="utf-8")
-    assert not list(ws.rglob(".*.lane-tmp"))
+    assert not list(ws.rglob(".*.tmp"))
 
 
 @scenario("publish-lane-edits", "a file the host changed while the run worked is not overwritten; the batch waits for a fresh copy")
@@ -492,3 +492,28 @@ def test_compare_lanes():
     assert list(rows[0]) == ["grade", "provider", "lanes", "model", "checkpoints", "first visual", "redraws",
                              "seconds", "cost"]
     assert rows[1]["model"] == "haiku / opus" and rows[2]["cost"] == "2.1M tokens" and rows[2]["checkpoints"] == "3/4"
+
+
+# --- the shared state is never read half-written ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("write", [
+    lambda ws: arch_meeting.Agent(ws, None, [], lambda: None, runner=False).save("processed_until"),
+    lambda ws: arch_meeting.set_agent_paused(ws, True),
+    lambda ws: arch_meeting.set_context_limit(ws, 200),
+    lambda ws: arch_meeting.choose_provider(ws, "claude", by="serve"),
+    lambda ws: arch_meeting.set_lanes(ws, "two"),
+], ids=["save", "pause", "context limit", "provider", "lanes"])
+def test_agent_yaml_is_replaced_whole(tmp_path, monkeypatch, write):
+    """A reader that opened the file before the write still has the old state in full. Rewriting it in place gave the
+    runner an empty state: on 2026-12-22 it sent the agent every old request and the first 60 lines, twice."""
+    monkeypatch.setattr(arch_meeting.pv, "installed", lambda p: True)
+    arch_meeting.init_workspace(tmp_path)
+    set_agent(tmp_path, processed_until=683, done=["r-1"])
+    path = tmp_path / ".arch-meeting" / "agent.yaml"
+    before = path.read_text(encoding="utf-8")
+    inode = path.stat().st_ino
+    with path.open(encoding="utf-8") as reader:
+        write(tmp_path)
+        assert reader.read() == before
+    assert path.stat().st_ino != inode
+    assert agent_yaml(tmp_path)["done"] == ["r-1"]

@@ -638,6 +638,12 @@ def state_lock(ws: Path):
             fcntl.flock(f, fcntl.LOCK_UN)
 
 
+def write_state(path: Path, st: dict) -> None:
+    """agent.yaml and listen.yaml are read without the lock, every second: a file cut short by a write in progress
+    reads as an empty state, and the agent gets the meeting's first lines and all old requests again."""
+    ln.write_whole(path, yaml.safe_dump(st, allow_unicode=True).encode("utf-8"))
+
+
 # --- the agent ---------------------------------------------------------------------------------------------------
 
 class Agent:
@@ -761,7 +767,7 @@ class Agent:
                     st[k] = values[k]
             if self.lane == "draw" and "run_now" in keys and not self.run_now:
                 st["run_now"] = False           # the host's «Обробити розмову зараз» is taken by the draw lane
-            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+            write_state(path, st)
 
     def meeting_type(self) -> str:
         board = read_yaml(self.ws / "board.yaml", {})
@@ -1480,8 +1486,8 @@ class Listener:
         return new
 
     def _save(self):
-        (state_dir(self.ws) / "listen.yaml").write_text(
-            yaml.safe_dump({"cursor": self.cursor, "folder": self.folder, "mode": self.mode}), encoding="utf-8")
+        write_state(state_dir(self.ws) / "listen.yaml",
+                    {"cursor": self.cursor, "folder": self.folder, "mode": self.mode})
 
     def status(self) -> dict:
         return {"state": "listening" if self.on else "stopped", "mode": self.mode, "recording": self.folder,
@@ -1594,7 +1600,7 @@ def set_agent_paused(ws: Path, paused: bool, client: str | None = None) -> list[
         events = px.decide_set_paused({"paused": bool(st.get("paused"))}, {"paused": paused, "client": client})
         if events:
             st["paused"] = paused
-            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+            write_state(path, st)
     _log_events(ws, events)
     return events
 
@@ -1610,7 +1616,7 @@ def set_context_limit(ws: Path, limit_k, client: str | None = None, default_k: i
                                              {"limit_k": limit_k, "client": client})
         if events:
             st["context_limit_k"] = events[0]["limit_k"]
-            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+            write_state(path, st)
     for e in events:
         append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people",
                                         "text": f"ліміт контексту на цю зустріч: {e['limit_k']} тис. токенів"})
@@ -1630,7 +1636,7 @@ def choose_provider(ws: Path, provider: str, client: str | None = None, by: str 
         events = pv.decide_choose(state, {"provider": provider, "client": client, "by": by})
         if events or by == "serve":
             st["provider"] = provider
-            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+            write_state(path, st)
     for e in events:
         append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text":
                      f"агент на цій зустрічі: {pv.LABELS[e['provider']]} (з наступного запуску)"})
@@ -1680,7 +1686,7 @@ def set_lanes(ws: Path, mode: str, client: str | None = None, settings: dict | N
             else:
                 st["lanes"] = {**lanes, "mode": "one"}
                 st["processed_until"] = e["processed_until"]
-            path.write_text(yaml.safe_dump(st, allow_unicode=True), encoding="utf-8")
+            write_state(path, st)
     for e in events:
         text = (f"дві лінії: малює {e['draw'].get('model') or 'default'} (до {e['draw']['deadline_s']} с), думає "
                 f"{e['think'].get('model') or 'default'}" if e["lanes"] == "two" else

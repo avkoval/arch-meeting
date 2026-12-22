@@ -22,7 +22,7 @@ wheels = [
 
 [[package]]
 name = "arch-meeting"
-version = "0.16.1"
+version = "0.16.2"
 source = { editable = "." }
 dependencies = [
     { name = "datastar-py" },
