@@ -83,9 +83,18 @@ agent:                         # optional
   provider: codex              # claude (default) or codex; codex: Claude is never called for this project
                                # (also in .arch-meeting-settings.local.yaml, for one computer only)
   max_context_k: 300           # a meeting session past 300k tokens is replaced by a new one (cost; default 300)
+  instructions: meetings/AGENTS.md   # project rules for every agent run, e.g. how the parties are named on the board
+  forbidden_terms: [Acme Delivery, Northwind]   # arch-meeting check warns where these stand on the board
 ```
 
 Things to decide here:
+
+- **`agent.instructions`** — a file inside the project with rules for the agent that hold for every meeting of this
+  project, such as «for the customer the delivery side is one team: never name the companies». Every agent call gets
+  it after the built-in instructions: Claude and Codex, both lanes, the second opinion, `prepare`, and an attached
+  session on its first `inbox_next`. It is read for every run, so an edit counts at once; if the file goes missing, the runs stop until it is back. **`agent.forbidden_terms`** makes `arch-meeting check` (which the agent also runs after
+  its edits) print `WARN advice.yaml:99: Northwind — not for the customer's screen` for sections, variants and advice;
+  a warning, not an error.
 
 - **`docs`** — every folder the agent should know. Root files such as `README.md` are not picked up unless you list
   `.` (that indexes every document in the repository, which may be too much). A folder can be a plain name or a

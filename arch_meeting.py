@@ -327,10 +327,36 @@ def check(ws: Path) -> int:
             if mt.SECTIONS.get(sec["id"], {}).get("evidence") and not i["evidence"]:
                 bad += 1
                 print(f"ERROR sections/{sec['id']}.yaml: {i['id']} needs evidence")
+    for line in forbidden_term_warnings(ws):
+        print(line)
     print(f"{data['meeting_type']} meeting, {len(data['variants'])} variants, "
           f"{sum(len(v['diagrams']) for v in data['variants'])} diagrams, "
           f"{sum(len(s['items']) for s in data['sections'])} section items, {bad} errors")
     return 1 if bad else 0
+
+
+def forbidden_term_warnings(ws: Path) -> list[str]:
+    """warn-forbidden-terms: where agent.forbidden_terms of the linked project stand on the board — sections,
+    variants (variant.yaml and diagram sources) and advice; the transcript and the requests are not checked."""
+    folder = project_of(ws, read_yaml(ws / "board.yaml", {}) or None)
+    try:
+        terms = pj.forbidden_terms(pj.read_settings(Path(folder))) if folder else []
+    except DomainError:
+        terms = []
+    if not terms:
+        return []
+    files = [ws / "advice.yaml", *sorted((ws / "sections").glob("*.yaml")),
+             *sorted(p for p in (ws / "variants").rglob("*") if p.is_file()
+                     and (p.name == "variant.yaml" or p.suffix in EXT))]
+    out = []
+    for path in files:
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        out += [f"WARN  {path.relative_to(ws)}:{n}: {', '.join(found)} — not for the customer's screen"
+                for n, found in pj.term_hits(text, terms)]
+    return out
 
 
 env = Environment(loader=FileSystemLoader(UI / "templates"), autoescape=select_autoescape(["html"]))
@@ -859,7 +885,7 @@ class Agent:
         try:
             self._run()
         except Exception as exc:          # keep the loop alive whatever happens
-            self.error = str(exc) if isinstance(exc, RuntimeError) else f"{type(exc).__name__}: {exc}"
+            self.error = str(exc) if isinstance(exc, (RuntimeError, DomainError)) else f"{type(exc).__name__}: {exc}"
             self.running = False
             self._backoff()
             append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "error": True, "text": self.error})
@@ -906,7 +932,7 @@ class Agent:
                                               "attached")
             sid = "s-" + uuid.uuid4().hex[:6]
             self.attached = {"session": sid, "client": client, "name": name, "at": now(), "last_call": None,
-                             "last_seen": time.time(), "requests": set()}
+                             "last_seen": time.time(), "requests": set(), "instructed": False}
             self.marker().write_text(yaml.safe_dump({"session": sid, "client": client, "at": self.attached["at"]}),
                                      encoding="utf-8")
         st = px.read_status(self.ws, "agent")
@@ -947,10 +973,16 @@ class Agent:
             append_jsonl(self.ws / "log.jsonl", {"at": now(), "who": "runner", "text":
                          f"Сесія {session} взяла: запитів {len(requests)}, рядків розмови {len(lines)}"})
             self.on_change()
-        return {"type": "inbox/taken", "session": session, "meeting_type": self.meeting_type(),
-                "requests": [{"id": r["id"], "at": r.get("at"), "text": r.get("text"),
-                              "context": {"tab": r.get("tab"), "compare": r.get("compare")}} for r in requests],
-                "lines": lines}
+        taken = {"type": "inbox/taken", "session": session, "meeting_type": self.meeting_type(),
+                 "requests": [{"id": r["id"], "at": r.get("at"), "text": r.get("text"),
+                               "context": {"tab": r.get("tab"), "compare": r.get("compare")}} for r in requests],
+                 "lines": lines}
+        if not self.attached["instructed"]:  # the project's rules once per session (review project-instructions Q2)
+            own = pj.project_instructions(self.project, self.settings)
+            if own:
+                taken["project_instructions"] = own
+            self.attached["instructed"] = True
+        return taken
 
     def mark_handled(self, session: str, ids: list[str]) -> dict:
         if not self.known(session):
@@ -1078,13 +1110,15 @@ class Agent:
         return self.limit_k() * 1000
 
     def instructions(self) -> str:
-        """AGENTS.md (common) plus the meeting type's own instructions."""
+        """AGENTS.md (common), the meeting type's own instructions, then the project's (agent.instructions), read
+        for every call so an edit reaches the next run; a missing project file refuses the run."""
         meeting_type = self.meeting_type()
         text = INSTRUCTIONS.read_text(encoding="utf-8")
         typed = TYPE_INSTRUCTIONS / f"{meeting_type}.md"
         if typed.is_file():
             text += f"\n\n# agents/{meeting_type}.md\n\n" + typed.read_text(encoding="utf-8")
-        return text
+        own = pj.project_instructions(self.project, self.settings)
+        return f"{text}\n\n{own}" if own else text
 
     def model_name(self) -> str:
         if self.lane:
@@ -1280,7 +1314,8 @@ class Agent:
                 raise RuntimeError(f"no variant {variant}")
             if who not in pv.allowed(self.settings):
                 raise RuntimeError(f"this project allows only {', '.join(pv.allowed(self.settings))}")
-            proc = subprocess.run(pv.review_command(who, model), cwd=self.ws, input=pv.review_prompt(self.ws, v),
+            extra = pj.project_instructions(self.project, self.settings)       # its findings become advice
+            proc = subprocess.run(pv.review_command(who, model, extra), cwd=self.ws, input=pv.review_prompt(self.ws, v),
                                   capture_output=True, text=True, timeout=pv.REVIEW_TIMEOUT, start_new_session=True)
             res = self._parse(who, proc.stdout, proc.stderr)
             if res.get("is_error"):
@@ -1290,7 +1325,7 @@ class Agent:
                 error = "the answer has no findings"
         except subprocess.TimeoutExpired:
             error = f"timeout after {pv.REVIEW_TIMEOUT} s"
-        except (RuntimeError, OSError, json.JSONDecodeError) as exc:
+        except (RuntimeError, DomainError, OSError, json.JSONDecodeError) as exc:
             error = str(exc)[:300]
         by = f"{who} · друга думка"
         for f in findings:
@@ -2726,6 +2761,11 @@ def setup_command(args) -> int:
         if t:
             print(f"tracker {t.get('kind')} {t.get('project', '')} via {t.get('access')}: "
                   f"{'?' if event['open_tickets'] is None else event['open_tickets']} open tickets")
+        a = event.get("agent") or {}
+        if a:
+            print("agent " + ", ".join(filter(None, [f"instructions {a['instructions']}" if a.get("instructions") else "",
+                                                     f"forbidden terms {a['forbidden_terms']}"
+                                                     if a.get("forbidden_terms") else ""])))
         if event["type"] == "settings/check-failed":
             print(f"FAILED {event['reason']}", file=sys.stderr)
             return 1

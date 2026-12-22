@@ -127,6 +127,10 @@ On the page:
   settings choose the agent; the runner never switches by itself when one fails. Each keeps its own session. Codex
   runs in its `workspace-write` sandbox (writes only in the workspace, no network, so no tracker), with its own
   configured model (`agent.codex_model` to override); its runs are counted in tokens, not dollars.
+- **Project rules for the agent.** `agent.instructions: meetings/AGENTS.md` in the project settings gives that file to
+  every agent call of the project's meetings, after the built-in instructions (both providers, both lanes, the second
+  opinion, `prepare`); `agent.forbidden_terms: [Acme Delivery, Northwind]` makes `arch-meeting check` warn where such a
+  name stands on the board. `arch-meeting setup PROJECT --check` reports a missing file.
 - **Codex-only projects.** `agent.provider: codex` in the project settings keeps Claude away from the project
   entirely, for closed-source code where Claude is not allowed: the panel offers no switch to Claude, the second
   opinion comes from Codex, `arch-meeting index` summarises with Codex, and `arch-meeting setup --provider codex`

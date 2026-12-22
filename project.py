@@ -472,6 +472,50 @@ def write_draft(project: Path, d: dict) -> Path:
 
 # --- setup --check ----------------------------------------------------------------------------------------------------
 
+# --- project instructions and forbidden terms (review 2026-12-22) ----------------------------------------------------
+
+def instructions_file(project: Path, settings: dict) -> tuple[str, Path] | None:
+    """agent.instructions as written and the file it names, or None when it is not set; it must stay in the project."""
+    rel = (settings.get("agent") or {}).get("instructions")
+    if not rel:
+        return None
+    path = (project / str(rel)).resolve()
+    if not path.is_relative_to(project.resolve()):
+        raise DomainError("invalid", f"agent.instructions: {rel} is outside the project")
+    return str(rel), path
+
+
+def project_instructions(project: Path | None, settings: dict) -> str:
+    """The text of agent.instructions under a heading naming the file, read now; "" when none is set. A missing file
+    refuses the run: the file keeps the customer's view right (D3)."""
+    found = instructions_file(project, settings) if project else None
+    if not found:
+        return ""
+    rel, path = found
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        raise DomainError("not-found", f"agent.instructions {rel} does not exist (arch-meeting setup PROJECT --check)"
+                          ) from None
+    return f"# Project instructions ({rel})\n\n{text}"
+
+
+def forbidden_terms(settings: dict) -> list[str]:
+    terms = (settings.get("agent") or {}).get("forbidden_terms") or []
+    return [str(t) for t in terms if str(t).strip()] if isinstance(terms, list) else []
+
+
+def term_hits(text: str, terms: list[str]) -> list[tuple[int, list[str]]]:
+    """(line number, the terms in the order they stand) for every line holding a forbidden term; case-insensitive."""
+    out = []
+    for n, line in enumerate(text.splitlines(), 1):
+        low = line.lower()
+        found = sorted((low.find(t.lower()), t) for t in terms if t.lower() in low)
+        if found:
+            out.append((n, [t for _at, t in found]))
+    return out
+
+
 def check(project: Path, clone: bool = False, tickets=None) -> dict:
     """settings/checked or settings/check-failed with every reason; a secret in the file refuses the check."""
     settings = read_settings(project)
@@ -501,6 +545,21 @@ def check(project: Path, clone: bool = False, tickets=None) -> dict:
                            f"--clone)")
         else:
             reasons.append(f"code {c['name']}: {c['path']} does not exist and has no repo to clone")
+    agent = settings.get("agent") if isinstance(settings.get("agent"), dict) else {}
+    shown = {}
+    try:
+        found = instructions_file(project, settings)
+        if found and not found[1].is_file():
+            reasons.append(f"agent.instructions: {found[0]} does not exist")
+        elif found:
+            shown["instructions"] = f"{found[0]} ({max(1, round(found[1].stat().st_size / 1024))} KB)"
+    except DomainError as exc:
+        reasons.append(exc.message)
+    terms = agent.get("forbidden_terms")
+    if terms is not None and not isinstance(terms, list):
+        reasons.append(f"agent.forbidden_terms must be a list, e.g. [{terms}]")
+    elif terms:
+        shown["forbidden_terms"] = len(forbidden_terms(settings))
     tracker = settings.get("tracker")
     count = None
     if tracker and tracker.get("kind"):
@@ -512,7 +571,7 @@ def check(project: Path, clone: bool = False, tickets=None) -> dict:
             reasons.append(f"tracker: {exc}")
     result = {"project": str(project), "tracker": tracker, "open_tickets": count, "docs": len(settings["docs"]),
               "code": [{"name": c["name"], "path": str(c["path"]), "from": c["from"], "cloned": c["cloned"]}
-                       for c in settings["code"]], "at": now()}
+                       for c in settings["code"]], "at": now(), **({"agent": shown} if shown else {})}
     event = {"type": "settings/check-failed", **result, "reason": "; ".join(reasons)} if reasons else \
         {"type": "settings/checked", **result}
     state = project / STATE

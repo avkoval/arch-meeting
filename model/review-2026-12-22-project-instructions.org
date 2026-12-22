@@ -1,0 +1,97 @@
+#+TITLE: Event model review — arch-meeting: project instructions for the agent and forbidden terms
+#+DATE: 2026-12-22
+#+OPTIONS: toc:nil num:nil ^:nil
+#+TODO: TODO COMMENTED | ACCEPTED REJECTED
+#+TODO: OPEN | DECIDED
+
+Model: [[file:event-model.yaml]], chapter =project=: new slices =use-project-instructions= and =warn-forbidden-terms=,
+four new scenarios in =check-project-settings=. Nothing here is implemented yet.
+
+Approved 2026-12-22
+
+* What changes, in one paragraph
+
+Request of 2026-12-22, from the session that maintains a customer project's meetings: the board is shown to the
+customer, and for the customer the delivery side is one team, but the agent takes company names from the project's
+documents (estimates, the work split, partner folders) and writes them into advice and diagrams — «за фронтенд
+відповідає Northwind, за бекенд — Acme Delivery». Today the only fix is an =AGENTS.md= / =CLAUDE.md= in the folder
+above the workspace, which the agent CLIs pick up by themselves; it does not reach a workspace in another folder, and a
+file at the project root is not an option because the project's own documents must keep the names. From now on the
+project's settings name one file, =agent.instructions: meetings/AGENTS.md=, and every agent run of a meeting linked to
+that project gets its text after =AGENTS.md= and the meeting type's instructions — Claude and Codex, both lanes, the
+second opinion and =prepare=. A list =agent.forbidden_terms= makes =arch-meeting check= warn wherever such a word stands
+on the board, so a leak shows up before the screen is shared; the agent runs the same check after its edits and sees
+it too.
+
+#+begin_src yaml
+# .arch-meeting-settings.yaml of the project
+agent:
+  instructions: meetings/AGENTS.md          # relative to the project, inside it
+  forbidden_terms: [Acme Delivery, Northwind]
+#+end_src
+
+* Decisions
+
+** ACCEPTED D1 One form: a file in the project, named in =agent.instructions=
+The request offered a file or inline text (=instructions_text=). A file is proposed alone: it is versioned with the
+project, it is the file the project already has, and it can be read and edited without touching the settings. Inline
+text would be a second place for the same rule. Alternatives: inline text only; both, joined file first. The path is
+relative to the project and must stay inside it (=check-project-settings= refuses =../other/AGENTS.md=).
+Agent recommendation: accept.
+
+** ACCEPTED D2 Every agent call that writes or advises gets the project instructions, read fresh for each call
+Order: =AGENTS.md=, =agents/<type>.md=, then the project file under a heading naming it. Given to the meeting runs of
+both providers (Claude =--append-system-prompt=, Codex =developer_instructions=), to both lanes, to the second opinion
+(its findings become advice) and to =arch-meeting prepare= (it draws a baseline the customer may see). The file is read
+again for every call, so an edit reaches the next run without restarting the agent. Not given to the document summaries
+of =arch-meeting index=: they are read by the agent only, never shown. A workspace in any folder gets them through its
+project link (=board.yaml= =project=, =serve --project=, or a parent folder with the settings).
+Agent recommendation: accept.
+
+** ACCEPTED D3 A missing instructions file stops the runs instead of running without them
+The file exists to keep the customer's view right; a run without it could put the names back on the board while
+nobody notices. So a run fails with «agent.instructions meetings/AGENTS.md does not exist», the items stay in the inbox,
+the panel shows the error and the usual back-off applies. Alternative: run without the file and only write a warning
+in the log. Agent recommendation: accept.
+
+** ACCEPTED D4 Forbidden terms warn in =arch-meeting check=; they do not fail it and do not block the stage
+=check= reads =sections/=, =variants/= (=variant.yaml= and the diagram sources) and =advice.yaml=, finds each term
+case-insensitively as a substring and prints =WARN  file:line: term — not for the customer's screen=; the exit code
+stays 0. The transcript and the requests are not checked: people say the names, and those files are never shown. A
+warning, not an error, because a term can be legitimate in one place (a quoted requirement) and the host decides.
+Agent recommendation: accept.
+
+* Slices to review [0/3]
+
+- [X] =use-project-instructions= — which calls get the file, the order, a change mid-meeting, the missing file
+- [X] =warn-forbidden-terms= — the warning lines, case, what is not checked
+- [X] =check-project-settings= — changed: four new scenarios at the end (the file and the terms reported, a missing
+  file, a file outside the project, terms that are not a list)
+- [X] =take-inbox= — changed after Q2: two new scenarios at the end (the first take carries the project instructions,
+  a later take does not repeat them)
+
+* Scenarios added after the answers (2026-12-22)
+
+- Q1 (terminal only): nothing to add; =warn-forbidden-terms= is as modelled.
+- Q2 (yes): =take-inbox= gets two scenarios. The first =inbox/take= of an attached session returns a field
+  =project_instructions= with the same text the headless runs get (the heading and the file); later takes of that
+  session leave it out, so a long session does not pay for it on every call. A new session gets it again on its first
+  take. Implemented after this slice is ticked; the rest of the review is approved and built.
+
+* Open questions
+
+** DECIDED Q1 Should the board show forbidden-term hits too, not only the terminal?
+The host shares the screen from the board, not from the terminal where =check= prints. Options: (a) terminal and the
+agent's own check only, as modelled; (b) also a red line in the private panel listing =file: term=; (c) (b) plus a
+confirmation on «На екран» while a hit is on the selected view. Agent recommendation: (b), as a new state-view slice in
+the next round; (c) adds a step to every screen change.
+*** Answer
+terminal only
+
+** DECIDED Q2 Should an attached session (Claude Code or Codex attached through MCP) get the project instructions?
+An attached session takes the inbox through =inbox/take= and works with its own instructions; today it gets neither
+=AGENTS.md= nor the type's file from the board. Options: (a) no, as today — the person attaching is at the keyboard;
+(b) =inbox/taken= carries the project instructions on the first take. Agent recommendation: (b), one scenario in
+=take-inbox= in the next round, because an attached session writes to the same board.
+*** Answer
+yes

@@ -134,6 +134,11 @@ glossary:
     meeting it was said in, and closing it anywhere writes the status there
   related item: an open item of another series whose tags include one of this series' topic tags
   tag list: the fixed tags of a meetings home; the agent tags items only from it, the host adds new tags
+  project instructions: a file of the project named in agent.instructions of its settings (e.g. meetings/AGENTS.md);
+    given to every agent run of a meeting linked to that project after AGENTS.md and the meeting type's instructions,
+    e.g. how the parties are named on a board the customer sees
+  forbidden term: a word or name listed in agent.forbidden_terms that must not appear on the board; arch-meeting check
+    warns where it does
   source bundle: a ZIP with the export page and the editable diagram sources of the exported variants, with the
     workspace-local files they include (arch-meeting export WS --bundle)
 chapters:
@@ -1317,6 +1322,24 @@ slices:
         given: []
         when: {type: settings/check, code: [{name: legacy, path: ../legacy}], exists: false}
         then: [{type: settings/check-failed, reason: 'code legacy: ../legacy does not exist and has no repo to clone'}]
+      # project instructions (review 2026-12-22)
+      - name: the project instructions file and the forbidden terms are reported
+        given: []
+        when: {type: settings/check, agent: {instructions: meetings/AGENTS.md, forbidden_terms: [Acme Delivery, Northwind]},
+               file_kb: 2}
+        then: [{type: settings/checked, agent: {instructions: 'meetings/AGENTS.md (2 KB)', forbidden_terms: 2}}]
+      - name: a missing instructions file is named
+        given: []
+        when: {type: settings/check, agent: {instructions: meetings/AGENTS.md}, exists: false}
+        then: [{type: settings/check-failed, reason: 'agent.instructions: meetings/AGENTS.md does not exist'}]
+      - name: an instructions file outside the project is refused
+        given: []
+        when: {type: settings/check, agent: {instructions: ../other/AGENTS.md}}
+        then: [{type: settings/check-failed, reason: 'agent.instructions: ../other/AGENTS.md is outside the project'}]
+      - name: forbidden terms are a list of words
+        given: []
+        when: {type: settings/check, agent: {forbidden_terms: Northwind}}
+        then: [{type: settings/check-failed, reason: 'agent.forbidden_terms must be a list, e.g. [Northwind]'}]
 
   - id: link-project
     chapter: project
@@ -1492,6 +1515,21 @@ slices:
         given: [{type: session/attached, session: s-1}]
         when: {type: inbox/take, session: s-9}
         then_error: forbidden
+      # project instructions (review 2026-12-22, answer to Q2)
+      - name: the first take of a session carries the project instructions
+        given:
+          - {type: session/attached, session: s-1}
+          - {type: settings/checked, agent: {instructions: meetings/AGENTS.md}}
+          - {type: transcript/lines-received, lines: [t-80]}
+        when: {type: inbox/take, session: s-1}
+        then: [{type: inbox/taken, session: s-1, items: [t-80],
+                project_instructions: "# Project instructions (meetings/AGENTS.md)\n\nСторона виконавця — одна команда."}]
+      - name: a later take of the same session does not repeat them
+        given:
+          - {type: inbox/taken, session: s-1, project_instructions: given}
+          - {type: transcript/lines-received, lines: [t-81]}
+        when: {type: inbox/take, session: s-1}
+        then: [{type: inbox/taken, session: s-1, items: [t-81]}]
 
   - id: mark-handled
     chapter: attach
@@ -3579,3 +3617,94 @@ slices:
         given: [{type: screen/frame-stable, frame: s-6}]
         when: {type: screen/attach, frame: s-6, variant: proposal-queue}
         then: [{type: variant/figure-attached, variant: proposal-queue, file: proposal-queue/90-screen-10.03.png}]
+
+  # ── Project instructions (review 2026-12-22) ─────────────────────────────────────────────────────────────────────
+  - id: use-project-instructions
+    chapter: project
+    type: automation
+    read_model: agent-inbox
+    command: agent/run
+    events: [agent/run-started, agent/run-failed]
+    gwt:
+      - name: a Claude run gets the project instructions after AGENTS.md and the meeting type's instructions
+        given:
+          - {type: meeting/project-linked, project: ~/dev/acme-portal}
+          - {type: settings/checked, agent: {instructions: meetings/AGENTS.md}}
+          - {type: request/added, request: r-40}
+        when: {type: agent/run, provider: claude, items: [r-40]}
+        then: [{type: agent/run-started, run: 40, provider: claude,
+                instructions: [AGENTS.md, agents/architecture.md, '~/dev/acme-portal/meetings/AGENTS.md'],
+                given_as: --append-system-prompt}]
+      - name: a Codex run gets the same project instructions as its developer instructions
+        given:
+          - {type: meeting/project-linked, project: ~/dev/acme-portal}
+          - {type: settings/checked, agent: {instructions: meetings/AGENTS.md}}
+          - {type: agent/provider-chosen, provider: codex}
+        when: {type: agent/run, items: [t-12]}
+        then: [{type: agent/run-started, provider: codex,
+                instructions: [AGENTS.md, agents/architecture.md, '~/dev/acme-portal/meetings/AGENTS.md'],
+                given_as: developer_instructions}]
+      - name: both lanes, the second opinion and prepare get the project instructions too
+        given:
+          - {type: meeting/project-linked, project: ~/dev/acme-portal}
+          - {type: settings/checked, agent: {instructions: meetings/AGENTS.md}}
+          - {type: agent/lanes-set, mode: two}
+        when: {type: agent/run, items: [t-12], also: [review/run rv-7, baseline/prepare]}
+        then:
+          - {type: agent/run-started, lane: draw, instructions_include: '~/dev/acme-portal/meetings/AGENTS.md'}
+          - {type: agent/run-started, lane: think, instructions_include: '~/dev/acme-portal/meetings/AGENTS.md'}
+          - {type: review/finished, review: rv-7, instructions_include: '~/dev/acme-portal/meetings/AGENTS.md'}
+          - {type: baseline/prepared, instructions_include: '~/dev/acme-portal/meetings/AGENTS.md'}
+      - name: a workspace outside the project folder gets them as well, through its project link
+        given:
+          - {type: meeting/project-linked, workspace: ~/meetings/acme-arch/2026-12-22_10.00, project: ~/dev/acme-portal}
+          - {type: settings/checked, agent: {instructions: meetings/AGENTS.md}}
+        when: {type: agent/run, items: [t-3]}
+        then: [{type: agent/run-started, instructions_include: '~/dev/acme-portal/meetings/AGENTS.md'}]
+      - name: a change to the file reaches the next run without a restart
+        given:
+          - {type: agent/run-finished, run: 41, instructions_text: 'Сторона виконавця — одна команда.'}
+          - {type: settings/instructions-edited, file: meetings/AGENTS.md, text: 'Сторона виконавця — «команда порталу».'}
+        when: {type: agent/run, items: [t-20]}
+        then: [{type: agent/run-started, run: 42, instructions_text_includes: 'Сторона виконавця — «команда порталу».'}]
+      - name: a missing instructions file stops the run, the panel says why, the items wait
+        given:
+          - {type: settings/checked, agent: {instructions: meetings/AGENTS.md}}
+          - {type: settings/instructions-removed, file: meetings/AGENTS.md}
+          - {type: request/added, request: r-43}
+        when: {type: agent/run, items: [r-43]}
+        then_error: 'not-found: agent.instructions meetings/AGENTS.md does not exist (arch-meeting setup PROJECT --check)'
+      - name: a meeting without a project, or a project without agent.instructions, runs as before
+        given: [{type: request/added, request: r-44}]
+        when: {type: agent/run, items: [r-44]}
+        then: [{type: agent/run-started, instructions: [AGENTS.md, agents/architecture.md]}]
+
+  - id: warn-forbidden-terms
+    chapter: project
+    type: state-view
+    screen: terminal
+    read_model: forbidden-term-hits
+    route: arch-meeting check WS (also run by the agent after its edits)
+    events: [settings/checked, advice/given, section/item-added, variant/edited]
+    gt:
+      - name: arch-meeting check names each forbidden term with the file and line where it stands
+        given:
+          - {type: settings/checked, agent: {forbidden_terms: [Acme Delivery, Northwind]}}
+          - {type: advice/given, line: 99, text: 'за фронтенд відповідає Northwind, за бекенд — Acme Delivery'}
+          - {type: variant/edited, file: variants/proposal-a/02-containers.puml, line: 14,
+             text: 'Container(web, "Портал", "Next.js", "Northwind")'}
+        params: {cli: 'arch-meeting check ~/meetings/acme-arch'}
+        then: {printed: ['WARN  advice.yaml:99: Northwind, Acme Delivery — not for the customer''s screen',
+                         'WARN  variants/proposal-a/02-containers.puml:14: Northwind — not for the customer''s screen'],
+               exit: 0}
+      - name: case does not matter; the transcript and the requests are not checked
+        given:
+          - {type: settings/checked, agent: {forbidden_terms: [Northwind]}}
+          - {type: section/item-added, section: decisions, file: sections/decisions.yaml, line: 4,
+             text: 'Фронтенд веде NORTHWIND'}
+          - {type: transcript/lines-received, text: 'Northwind здасть фронтенд у березні'}
+        then: {printed: ['WARN  sections/decisions.yaml:4: Northwind — not for the customer''s screen'],
+               transcript: not checked, requests: not checked}
+      - name: without forbidden terms nothing is checked
+        given: [{type: advice/given, text: 'за фронтенд відповідає Northwind'}]
+        then: {printed: [], exit: 0}

@@ -223,18 +223,19 @@ def parse_findings(text: str | None) -> list[dict]:
     return out[:REVIEW_MAX]
 
 
-def review_command(who: str, model: str | None) -> list[str]:
-    """A read-only one-off run: Claude with read tools only, Codex in the read-only sandbox without a saved session."""
+def review_command(who: str, model: str | None, extra: str = "") -> list[str]:
+    """A read-only one-off run: Claude with read tools only, Codex in the read-only sandbox without a saved session.
+    `extra`: the project's instructions (agent.instructions), since the findings become advice on the board."""
     exe = shutil.which(who)
     if not exe:
         raise RuntimeError(f"{NAMES[who]} not found")
     if who == "codex":
-        return codex_command(exe, "You review; you never change files.", model, None, sandbox="read-only",
-                             ephemeral=True)
+        return codex_command(exe, "You review; you never change files." + (f"\n\n{extra}" if extra else ""), model,
+                             None, sandbox="read-only", ephemeral=True)
     cmd = [exe, "-p", "--output-format", "json", "--allowedTools", "Read", "Glob", "Grep",
            "--disallowedTools", "Write", "Edit", "Bash", "NotebookEdit",
            "--strict-mcp-config", "--mcp-config", '{"mcpServers": {}}', "--no-session-persistence"]
-    return cmd + (["--model", model] if model else [])
+    return cmd + (["--append-system-prompt", extra] if extra else []) + (["--model", model] if model else [])
 
 
 def ask(provider: str, prompt: str, claude_args: list[str], model: str | None = None, cwd: Path | None = None,

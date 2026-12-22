@@ -391,7 +391,7 @@ def reviewing(ws, monkeypatch, answer: str, provider="codex"):
     monkeypatch.setattr(pv, "installed", lambda p: provider == "codex" or p == provider)
     arch_meeting.ask_review(ws, "proposal-queue")
     out = codex_lines(answer=answer) if provider == "codex" else json.dumps({"result": answer, "session_id": "x"})
-    monkeypatch.setattr(pv, "review_command", lambda who, model: [sys.executable, "-c",
+    monkeypatch.setattr(pv, "review_command", lambda who, model, extra="": [sys.executable, "-c",
                                                                   f"import sys; sys.stdin.read(); print({out!r})"])
     agent = arch_meeting.Agent(ws, "sonnet", [], lambda: None, enabled=True, runner=False)
     return agent, agent.reviews()[0]

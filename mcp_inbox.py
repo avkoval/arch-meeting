@@ -19,7 +19,9 @@ TOOLS = [
     {"name": "inbox_next",
      "description": "Take the new meeting transcript lines and typed requests (the board stops giving them to the "
                     "headless agent while you are attached). Waits up to `wait` seconds when nothing is new. Answer "
-                    "each request with give_advice(kind=answer, answers=<id>) and then mark_handled.",
+                    "each request with give_advice(kind=answer, answers=<id>) and then mark_handled. The first "
+                    "answer may carry `project_instructions`: the project's rules for everything you write to the "
+                    "board; follow them for the whole session.",
      "inputSchema": {"type": "object", "properties": {"wait": {"type": "integer", "minimum": 0, "maximum": 120,
                                                                "default": 30}}}},
     {"name": "board_state",
