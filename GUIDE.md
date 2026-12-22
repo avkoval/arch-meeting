@@ -221,14 +221,8 @@ In the agent panel, check the **Проєкт** card: the tracker without an erro
   --status`. Frames stay in `screens/` of the workspace; they are not on the customer stage or in the export. The
   latest ones show as thumbnails under the buttons; ✕ deletes one. The agent gets each new stable frame once (the
   newest two as images), draws what it shows and cites it as `s-N` in the item's sources («екран 10:03:12»).
-- **Send an item to the Meet chat** (optional, off in every new meeting). Tick **Надсилання увімкнено** in the card
-  **Чат Meet**; every advice and section item then has **Надіслати в Meet**. It opens the exact text («Питання: …»),
-  which you can edit before **Надіслати**; evidence and sources are never included, and a term from
-  `agent.forbidden_terms` stops the message. The item then shows «у чаті 10:31», or why it was not sent. Once per
-  browser: open `vivaldi://extensions` (or `chrome://extensions`), turn on developer mode, load the unpacked folder
-  `extension/` of this repository, reload the Meet tab, and paste the code from the card into the extension's
-  popup (with the board's port when it is not 8790). It works with Meet's own chat box («In-call messages»); a call with
-  continuous chat (Google Chat inside Meet) is not supported yet: the item says «chat box not found».
+- **Send an item to the Meet chat.** Optional and off by default: **Надіслати в Meet** on an advice or section item puts
+  it into the chat of the Google Meet call. Setup and rules: [2.6](#26-optional-send-items-to-the-google-meet-chat).
 - **The agent and listening are separate processes.** Restarting the board (Ctrl-C, `serve` again) does not stop them;
   the panel shows them again. The agent can run without listening (typed requests only), and listening without the
   agent (lines wait in `transcript.md`; the agent catches up when started). `arch-meeting agent WS --start | --stop |
@@ -283,6 +277,60 @@ the session calls `detach`, or after 10 minutes without calls, the headless agen
 requests the session did not handle. **If attaching is refused** ("session … is attached") — for example after Claude
 Code was restarted — press **Відключити** in the panel and connect again.
 
+### 2.6 Optional: send items to the Google Meet chat
+
+A question the agent raised, a decision or an action item can go into the chat of the call with one button, so everyone
+has it in writing. Google offers no way for a program to write there, so a small browser extension from this repository
+types the message in your own Meet tab, under your name.
+
+**Set up once per browser** (Vivaldi, Chrome, Chromium or another Chromium browser):
+
+1. Open `vivaldi://extensions` (or `chrome://extensions`), turn on developer mode, choose **Load unpacked** and pick the
+   folder `extension/` of this repository. Keep the folder: the browser runs the extension from it.
+2. Start a board, tick **Надсилання увімкнено** in the card **Чат Meet** of the agent panel, open **Код для розширення** and
+   copy the code. One code serves every board on this computer.
+3. Click the extension's icon, paste the code, set the board's port if it is not 8790, and press **Зберегти**.
+4. Reload the Meet tab if it was already open.
+
+**In every meeting:**
+
+1. Tick **Надсилання увімкнено**; every new meeting starts with it off. Join the call. The card then shows the call's code,
+   and the extension's popup says «Підключено».
+2. Press **Надіслати в Meet** on an advice item, a decision, an action item or any other section item. A window shows
+   exactly what will be sent. You can edit it; the item on the board does not change.
+3. Press **Надіслати**. The item shows «у чаті 10:31», or the reason it was not sent.
+
+**What is sent, and what is not:**
+
+- The kind and the text: «Питання: …», «Рішення: …», «Доручення: … — Денис, до 29.12.2026». A decision you have not
+  confirmed goes as «Пропозиція рішення». In an English meeting the labels are English.
+- Never the evidence, the sources, file paths, the transcript or the author.
+- A message with a term from `agent.forbidden_terms` ([1.2](#12-review-the-file)) is refused until you change the text.
+  So is one longer than 4000 characters.
+- Nothing is sent by itself, and nothing is sent twice by itself. An item already in the chat asks before it goes again.
+  When the result is unclear, the item says «unknown: check the chat before sending again».
+- Text you have started typing in the chat box is left alone; the message is not sent and the item says why.
+
+**Two kinds of chat.** Meet uses one or the other, and the extension works with both:
+
+| | In-call messages | Continuous chat |
+|---|---|---|
+| Usual for | a call started on the spot | a call from a Google Calendar event |
+| How to tell | the panel is called «In-call messages» | «Meeting messages are synced with a Google Chat conversation» |
+| After the call | the messages are gone | they **stay** in Google Chat for the internal guests of the invite |
+
+**What the extension may do.** It talks only to the board on this computer (`127.0.0.1`), and only with the pairing code. The
+browser lists access to `meet.google.com` and `chat.google.com`; on the second it works only where Google Chat stands inside
+a Meet call, never in a Google Chat tab. It does not read out the chat: it only checks that your message appeared. The board
+accepts messages for the chat only from its own page on this computer; the agent cannot send. What was sent is kept in
+`.arch-meeting/meet.jsonl` of the workspace and is never on the stage or in the export.
+
+**After an update of arch-meeting** (`git pull`), press the reload arrow of the extension on the extensions page and reload the
+Meet tab. The files in `extension/chat.js` know Google's page by its labels in English and Ukrainian; when Google changes the
+page, or Meet runs in another language, sending may stop with «chat box not found», and copying the text by hand still works.
+
+Not there yet: sending automatically, pictures, and a tested Firefox version.
+
 ## 3. After the meeting
 
 ```sh
@@ -306,5 +354,7 @@ with the project if the team wants it there.
 | No project card | the workspace is outside the project: `serve WS --project PROJECT` |
 | `voice-to-clip не знайдено` | install voice-to-clip, or feed lines by hand: `arch-meeting hear "[10:02] Them: …"` |
 | Attaching a session is refused | **Відключити** in the agent panel, then reconnect |
-| «Дзвінок не підключено» in **Чат Meet** | the extension's popup says why: a wrong code, another port, or the Meet tab was not reloaded |
+| **Чат Meet**: «Дзвінок не підключено» | click the extension's icon, it says why: «Невірний код», «Дошка не відповідає на порту …», «Надсилання на дошці вимкнено». No change after joining: reload the Meet tab |
+| **Чат Meet**: «поле чату не знайдено» | open the chat panel in Meet; if it stays, reload the extension and the tab. The organiser may have closed the chat |
+| **Чат Meet**: the popup names another call | one board serves one call at a time: leave the other call, or close its tab and wait 15 s |
 | A diagram shows as source text | `arch-meeting check WS` lists the errors |

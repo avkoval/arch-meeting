@@ -16,4 +16,8 @@ async function board(body) {
   await chrome.storage.local.set({status});
   return answer;
 }
-chrome.runtime.onMessage.addListener((body, _sender, reply) => { board(body).then(reply); return true; });
+chrome.runtime.onMessage.addListener((m, sender, reply) => {
+  if (m.frame) chrome.tabs.sendMessage(sender.tab.id, m.frame).then(r => reply(r ?? null), () => reply(null));
+  else board(m).then(reply);                                                    // m.frame: for the chat frame of the same tab
+  return true;
+});

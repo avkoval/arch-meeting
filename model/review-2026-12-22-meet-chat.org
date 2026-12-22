@@ -124,6 +124,15 @@ yes, makes sense but for that specific case I can personally use emacs-slack and
   scenarios changed, one new.
 - Q3 (Slack through the host's own emacs-slack): nothing to model; Slack stays outside this feature.
 
+* Decisions after the trial (2026-12-22)
+
+** ACCEPTED D10 The extension also works in =chat.google.com=, only inside a Meet call
+Widens D2, approved by the host in the terminal on 2026-12-22. The trial in real calls showed two kinds of chat: Meet's
+own box takes text up to 4000 characters and no pictures; a call made from Google Calendar has continuous chat, which
+stands in a =chat.google.com= frame that the =meet.google.com= permission does not reach. The browser lists the
+permission for the whole site; the extension checks that the outermost page is Meet and otherwise does nothing. Chat
+contents are not sent to the board.
+
 * Information completeness
 
 | Field | Source | Gap |

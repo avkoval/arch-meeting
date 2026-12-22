@@ -135,7 +135,8 @@ glossary:
   meet sending: the optional integration that posts chosen items into the chat of the Google Meet call; off until the
     host switches it on for this meeting. Kept with the automatic kinds in .arch-meeting/meet.yaml
   meet link: the browser extension in the host's own Meet tab; it takes messages from the board on this computer,
-    types them into the call's chat as the host and reports what happened
+    types them into the call's chat as the host and reports what happened. Continuous chat is a chat.google.com frame
+    inside the Meet page; the extension works in that frame only there, never in a Google Chat tab
   meet message: the exact text (and optionally one picture) sent to the chat, m-N, with the item it came from; one
     line per event in .arch-meeting/meet.jsonl, so the board knows what the call has already seen
   advice id: a-N, given to every new advice item, so that a message can name the advice it came from

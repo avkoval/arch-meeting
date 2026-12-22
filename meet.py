@@ -164,7 +164,7 @@ def decide_send(state: dict, command: dict) -> list[dict]:
     if not state["sending"]["enabled"] or not link:
         raise DomainError("conflict", "дзвінок не підключено: відкрийте його у браузері з розширенням")
     if link["chat"] != "available":
-        raise DomainError("conflict", f"чат дзвінка {link['meeting_code']} недоступний")
+        raise DomainError("conflict", f"у дзвінку {link['meeting_code']} не знайдено поле чату: відкрийте панель чату в Meet")
     if not text:
         raise DomainError("invalid", "порожнє повідомлення")
     if len(text) > MAX_TEXT:

@@ -53,7 +53,7 @@
     <h2>Чат Meet</h2>
     <label><input type="checkbox" {% if meet.card.enabled %}checked{% endif %} data-on:change="@post(evt.target.checked ? '/meet/sending/on' : '/meet/sending/off')"> Надсилання увімкнено</label>
     {% if meet.card.enabled %}
-    {% if meet.card.call %}<p class="muted">Дзвінок: <b>{{ meet.card.call }}</b>{% if meet.card.chat != 'available' %} · <span class="err">чат недоступний</span>{% endif %}</p>
+    {% if meet.card.call %}<p class="muted">Дзвінок: <b>{{ meet.card.call }}</b>{% if meet.card.chat != 'available' %} · <span class="err">поле чату не знайдено — відкрийте панель чату в Meet</span>{% endif %}</p>
     {% else %}<p class="muted">Дзвінок не підключено: відкрийте його у браузері з розширенням (тека extension/).</p>{% endif %}
     <details class="small"><summary>Код для розширення</summary><code>{{ meet.code }}</code></details>
     {% endif %}
