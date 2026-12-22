@@ -2002,11 +2002,41 @@ def meet_append(ws: Path, events: list[dict]) -> list[dict]:
 def meet_set_sending(ws: Path, command: dict) -> list[dict]:
     with state_lock(ws):
         events = meet.decide_set_sending(meet_state(ws), {**command, "at": now()})
-        write_state(state_dir(ws) / meet.SETTINGS, {k: events[0][k] for k in ("enabled", "auto", "kinds", "from")
-                                                    if k in events[0]})
+        settings = {k: events[0][k] for k in ("enabled", "auto", "kinds", "from") if k in events[0]}
+        if settings["auto"]:             # what stands on the board now is never sent by itself (D4)
+            settings["seen"] = {ref: i["origin"] for ref, i in meet.auto_items(load(ws)).items()}
+        write_state(state_dir(ws) / meet.SETTINGS, settings)
+    auto = [lg.MEET["uk"]["auto"][k] for k in settings["kinds"]] if settings["auto"] else []
     append_jsonl(ws / "log.jsonl", {"at": now(), "who": "people", "text":
-                                    f"надсилання в чат Meet {'увімкнено' if events[0]['enabled'] else 'вимкнено'}"})
+                                    f"надсилання в чат Meet {'увімкнено' if settings['enabled'] else 'вимкнено'}"
+                                    + (f"; автоматично: {', '.join(auto)}" if auto else "")})
     return events
+
+
+def meet_auto(ws: Path, before: dict[str, dict]) -> tuple[list[dict], dict[str, dict]]:
+    """auto-send-to-meet, one look at the board: a new item is queued when two looks in a row found it the same (the
+    agent may be writing the file). An item met while no call is linked is not kept for later. Returns the events and
+    this look."""
+    items = meet.auto_items(load(ws))
+    with state_lock(ws):
+        settings = meet_sending(ws)
+        if not settings["auto"]:
+            return [], items
+        seen, events = dict(settings.get("seen") or {}), []
+        new, rewritten = meet.auto_new(items, seen, settings["kinds"])
+        ready = [r for r in new if before.get(r) == items[r]]
+        for ref in ready:
+            events += meet_append(ws, meet.decide_auto({**meet_state(ws), "terms": forbidden_terms(ws)},
+                                                       {"item": ref, **items[ref], "at": now()}))
+        if ready or rewritten:
+            seen.update({r: items[r]["origin"] for r in ready + rewritten})
+            write_state(state_dir(ws) / meet.SETTINGS, {**settings, "seen": seen})
+    return events, items
+
+
+def meet_cancel(ws: Path, message: str) -> list[dict]:
+    with state_lock(ws):
+        return meet_append(ws, meet.decide_cancel(meet_state(ws), {"message": message}))
 
 
 def meet_preview(ws: Path, ref: str) -> dict:
@@ -2034,7 +2064,7 @@ def meet_extension(ws: Path, body: dict) -> tuple[dict, list[dict]]:
             events += meet_append(ws, meet.decide_deliver(meet_state(ws), {**r, "at": now()}))
         events += meet_append(ws, meet.decide_link({**meet_state(ws), "code": code}, body))
         state, m = meet_state(ws), None
-        if state["link"] and not body.get("left") and (m := meet.next_message(state)):
+        if state["link"] and not body.get("left") and (m := meet.next_message(state, now())):
             taken = meet_append(ws, meet.decide_deliver(state, {"message": m["message"], "at": now(),
                                                                 "meeting_code": state["link"]["meeting_code"]}))
             events += taken
@@ -2656,13 +2686,19 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
                 and origin in (None, f"http://{host}"))
 
     async def meet_host(request: Request):
-        """The card's switch, «Надіслати в Meet» (the preview) and «Надіслати»."""
+        """The card's switches, «Надіслати в Meet» (the preview), «Надіслати» and «Не надсилати»."""
         if not own_page(request):
             return Response(status_code=403)
         pp, out = request.path_params, {}
         try:
             if "on" in pp:
-                await asyncio.to_thread(meet_set_sending, ws, {"enabled": pp["on"] == "on"})
+                switch = "auto" if request.url.path.startswith("/meet/auto/") else "enabled"
+                await asyncio.to_thread(meet_set_sending, ws, {switch: pp["on"] == "on"})
+            elif "kind" in pp:           # the last kind taken away ends automatic sending
+                kinds = [k for k in meet_sending(ws)["kinds"] if k != pp["kind"]] + [pp["kind"]] * (pp["add"] == "on")
+                await asyncio.to_thread(meet_set_sending, ws, {"auto": bool(kinds), "kinds": kinds})
+            elif "message" in pp:
+                await asyncio.to_thread(meet_cancel, ws, pp["message"])
             elif "ref" in pp:
                 seen = await asyncio.to_thread(meet_preview, ws, pp["ref"])
                 sent = any(m["item"] == pp["ref"] and m["status"] == "sent" for m in meet_state(ws)["messages"].values())
@@ -2694,10 +2730,17 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
         return JSONResponse(answer)
 
     async def meet_clock():
+        look: dict[str, dict] = {}
         while True:
-            await asyncio.sleep(5)
-            if (state_dir(ws) / meet.LOG).exists() and await asyncio.to_thread(meet_overdue, ws,
-                                                                               time.time() - meet_seen["at"]):
+            await asyncio.sleep(2)
+            events = []
+            with contextlib.suppress(OSError, ValueError, TypeError):      # a file being written; the next look
+                if (state_dir(ws) / meet.LOG).exists():
+                    events += await asyncio.to_thread(meet_overdue, ws, time.time() - meet_seen["at"])
+                if meet_sending(ws)["auto"]:
+                    sent, look = await asyncio.to_thread(meet_auto, ws, look)
+                    events += sent
+            if events:
                 bump()
 
     async def watcher():
@@ -2737,6 +2780,9 @@ def make_app(ws: Path, model: str | None, sources: list[Path], agent_on: bool, p
               Route("/screen/{frame}.png", screen_png),
               Route("/screen/{frame}/delete", screen_delete, methods=["POST"]),
               Route("/meet/sending/{on}", meet_host, methods=["POST"]),
+              Route("/meet/auto/{on}", meet_host, methods=["POST"]),
+              Route("/meet/kind/{kind}/{add}", meet_host, methods=["POST"]),
+              Route("/meet/cancel/{message}", meet_host, methods=["POST"]),
               Route("/meet/preview/{ref:path}", meet_host, methods=["POST"]),
               Route("/meet/send", meet_host, methods=["POST"]), Route("/meet/extension", meet_tab, methods=["POST"]),
               Route("/mcp", mcp, methods=["GET", "POST", "DELETE"])]

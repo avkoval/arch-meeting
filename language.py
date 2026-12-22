@@ -97,12 +97,14 @@ MEET = {
     "uk": {"advice": {"suggestion": "Пропозиція", "risk": "Ризик", "question": "Питання", "argument": "Аргумент",
                       "answer": "Відповідь", "gap": "Розбіжність"},
            "decision": "Рішення", "proposal": "Пропозиція рішення", "action": "Доручення", "until": "до",
+           "assistant": "[асистент]",
            "auto": {"question": "питання", "suggestion": "пропозиції", "risk": "ризики", "argument": "аргументи",
                     "answer": "відповіді", "gap": "розбіжності", "agreed-decision": "погоджені рішення",
                     "action-item": "доручення"}},
     "en": {"advice": {"suggestion": "Suggestion", "risk": "Risk", "question": "Question", "argument": "Argument",
                       "answer": "Answer", "gap": "Gap"},
-           "decision": "Decision", "proposal": "Proposed decision", "action": "Action item", "until": "by"}}
+           "decision": "Decision", "proposal": "Proposed decision", "action": "Action item", "until": "by",
+           "assistant": "[assistant]"}}
 
 
 def language_of(board: dict | None) -> str:

@@ -39,4 +39,12 @@
     {{ section_items(sec, board=True, meet=meet) }}
   </section>
   {% endfor %}
+  {% if meet.waiting %}
+  {# on the page, not in the agent panel: the host may have hidden that one #}
+  <section class="card meetwait">
+    <h2>Піде в чат Meet</h2>
+    {% for m in meet.waiting %}<div class="row"><span><b>{{ m.at }}</b> {{ m.text }}</span>
+      <button class="btn primary" data-on:click="@post('/meet/cancel/{{ m.id }}')">Не надсилати</button></div>{% endfor %}
+  </section>
+  {% endif %}
 </main>

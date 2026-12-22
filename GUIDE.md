@@ -307,9 +307,23 @@ types the message in your own Meet tab, under your name.
 - Never the evidence, the sources, file paths, the transcript or the author.
 - A message with a term from `agent.forbidden_terms` ([1.2](#12-review-the-file)) is refused until you change the text.
   So is one longer than 4000 characters.
-- Nothing is sent by itself, and nothing is sent twice by itself. An item already in the chat asks before it goes again.
+- Nothing goes by itself unless you switch that on (below), and nothing is sent twice by itself. An item already in the
+  chat asks before it goes again.
   When the result is unclear, the item says «unknown: check the chat before sending again».
 - Text you have started typing in the chat box is left alone; the message is not sent and the item says why.
+
+**Automatic sending** is a second switch in the same card, **Автоматично**, also off in every new meeting. Tick it and choose
+the kinds: start with questions («питання») and confirmed decisions («погоджені рішення»). Risks and gaps are written for
+your side, so think twice before choosing them.
+
+- Only items that appear after the switch, while the call is linked, are sent; what already stood on the board is not, and
+  neither is an item the agent only rewrites. A decision goes once you press **Погоджено**.
+- A message waits 10 seconds in the corner of the board, «Піде в чат Meet», with **Не надсилати** beside it. The corner is on
+  the board's page, so keep that page in sight: a message you do not stop is sent.
+- It starts with «[асистент]» («[assistant]» in an English meeting), so people know that you have not read it word for word.
+- An item with a forbidden term, or a too long one, is held: the item says «затримано: …», and you can reword and send it
+  with the button.
+- Changing the kinds starts anew: everything on the board at that moment counts as old.
 
 **Two kinds of chat.** Meet uses one or the other, and the extension works with both:
 
@@ -329,7 +343,7 @@ accepts messages for the chat only from its own page on this computer; the agent
 Meet tab. The files in `extension/chat.js` know Google's page by its labels in English and Ukrainian; when Google changes the
 page, or Meet runs in another language, sending may stop with «chat box not found», and copying the text by hand still works.
 
-Not there yet: sending automatically, pictures, and a tested Firefox version.
+Not there yet: pictures, and a tested Firefox version.
 
 ## 3. After the meeting
 

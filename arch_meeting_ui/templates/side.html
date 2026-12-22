@@ -55,6 +55,11 @@
     {% if meet.card.enabled %}
     {% if meet.card.call %}<p class="muted">Дзвінок: <b>{{ meet.card.call }}</b>{% if meet.card.chat != 'available' %} · <span class="err">поле чату не знайдено — відкрийте панель чату в Meet</span>{% endif %}</p>
     {% else %}<p class="muted">Дзвінок не підключено: відкрийте його у браузері з розширенням (тека extension/).</p>{% endif %}
+    <label title="Надсилає нові пункти вибраних видів через 10 секунд після появи"><input type="checkbox" {% if meet.card.auto %}checked{% endif %} data-on:change="evt.target.checked ? ($_meetauto = true{% if meet.kinds|selectattr('on')|list %}, @post('/meet/auto/on'){% endif %}) : ($_meetauto = false{% if meet.card.auto %}, @post('/meet/auto/off'){% endif %})"> Автоматично</label>
+    <div class="meetkinds small" {% if not meet.card.auto %}data-show="$_meetauto" style="display: none"{% endif %}>
+      {% for k in meet.kinds %}<label><input type="checkbox" {% if k.on %}checked{% endif %} data-on:change="@post('/meet/kind/{{ k.id }}/' + (evt.target.checked ? 'on' : 'off'))"> {{ k.label }}</label>{% endfor %}
+      <p class="muted">Лише нові пункти, з позначкою «[асистент]». Ризики й розбіжності агент пише для нас — не для Замовника.</p>
+    </div>
     <details class="small"><summary>Код для розширення</summary><code>{{ meet.code }}</code></details>
     {% endif %}
   </section>

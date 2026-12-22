@@ -93,7 +93,8 @@ On the page:
   (`--record`) starts a new `voice-to-clip --meeting` recording. **Не слухати** (`--stop`) leaves the recording running;
   **Зупинити запис** (`--stop --stop-recording`) ends it too. `arch-meeting listen WS --status` shows the state.
 - **Чат Meet** (off by default) sends an advice or section item to the chat of the Google Meet call: «Надіслати в Meet»
-  shows the exact text to edit first, then the item shows «у чаті 10:31». The browser extension in `extension/` types it in
+  shows the exact text to edit first, then the item shows «у чаті 10:31». **Автоматично** sends new items of the kinds you
+  choose, marked «[асистент]», after 10 seconds in which you can stop them. The browser extension in `extension/` types it in
   the host's own tab, in both of Meet's chats; it talks only to the board on this computer. Setup and rules:
   [GUIDE.md 2.6](GUIDE.md#26-optional-send-items-to-the-google-meet-chat).
 - **Екран зустрічі** keeps screenshots of the call window, where shared screens and drawings show up. **Вибрати вікно**

@@ -1,5 +1,5 @@
-"""Chapter `meet` (review 2026-12-22-meet-chat), step 2: the switch, the linked call, the preview, the button, the
-delivery and the marks on the items — text only."""
+"""Chapter `meet` (review 2026-12-22-meet-chat), steps 2 and 3: the switch, the linked call, the preview, the button,
+the delivery, the marks on the items, automatic sending and «Не надсилати» — text only."""
 
 import json
 import re
@@ -226,6 +226,150 @@ def test_agent_cannot_send():
     refused("forbidden", meet.decide_send, state(ON, LINKED), {"item": "a-12", "text": "Питання", "by": "agent run 9"})
 
 
+# --- auto-send-to-meet ------------------------------------------------------------------------------------------------
+
+AUTO = {**ON, "auto": True, "kinds": ["question"], "from": "10:20:00"}
+
+
+@scenario("auto-send-to-meet", "a new question is queued with ten seconds for the host to stop it")
+def test_auto_queues():
+    text = "[асистент] Питання: Хто веде довідник складів?"
+    [e] = meet.decide_auto(state(AUTO, LINKED, queued()), {"item": "a-15", "kind": "question", "text": text,
+                                                           "at": "10:21:05"})
+    assert (e["type"], e["message"], e["by"], e["text"], e["not_before"]) == (
+        "meet/message-queued", "m-2", "auto", text, "10:21:15")
+    assert meet.decide_auto(state(AUTO, LINKED, queued("m-1", "a-15")), {"item": "a-15", "kind": "question",
+                                                                         "text": text, "at": "10:21:05"}) == []
+
+
+@pytest.fixture
+def auto(ws, monkeypatch):
+    """A board linked to a call; `auto(kinds)` switches automatic sending on, `auto.look()` is the board's look."""
+    old = {"at": "2026-12-22 10:15", "kind": "question", "text": "Який обсяг на добу?"}
+
+    class Auto:
+        def __call__(self, kinds, advice=(old,), **more):
+            board(ws, advice, **more)
+            arch_meeting.meet_set_sending(ws, {"enabled": True})
+            arch_meeting.meet_append(ws, [LINKED])
+            arch_meeting.meet_set_sending(ws, {"auto": True, "kinds": kinds})
+            return self
+
+        def look(self):
+            _events, before = arch_meeting.meet_auto(ws, {})
+            return arch_meeting.meet_auto(ws, before)[0]
+    a = Auto()
+    a.old = old
+    return a
+
+
+@scenario("auto-send-to-meet", "in an English meeting the mark of an automatic message is English")
+def test_auto_english(ws, auto):
+    auto(["question"], language="en")
+    board(ws, [{"at": "2026-12-22 10:21", "kind": "question", "text": "Who owns the warehouse list?"}, auto.old],
+          language="en")
+    [e] = auto.look()
+    assert e["text"] == "[assistant] Question: Who owns the warehouse list?" and e["by"] == "auto"
+
+
+@scenario("auto-send-to-meet", "a kind the host did not choose is not sent")
+def test_auto_other_kind(ws, auto):
+    auto(["question"])
+    board(ws, [{"at": "2026-12-22 10:22", "kind": "risk", "text": "Черга без власника"}, auto.old])
+    assert auto.look() == []
+    assert meet.decide_auto(state(AUTO, LINKED), {"item": "a-16", "kind": "risk", "text": "x", "at": "10:22:00"}) == []
+
+
+@scenario("auto-send-to-meet", "items from before automatic sending was switched on are not sent")
+def test_auto_not_the_backlog(ws, auto):
+    auto(["question"])
+    assert auto.look() == []
+    arch_meeting.meet_set_sending(ws, {"auto": False})
+    board(ws, [{"at": "2026-12-22 10:30", "kind": "question", "text": "Поки вимкнено"}, auto.old])
+    arch_meeting.meet_set_sending(ws, {"auto": True})
+    assert auto.look() == []
+
+
+@scenario("auto-send-to-meet", "a decision goes automatically only after the host confirms it")
+def test_auto_decision(ws, auto):
+    auto(["agreed-decision"])
+    item = {"id": "i-3", "text": "Черга між API і складом"}
+    board(ws, [auto.old], decisions=[item])
+    assert auto.look() == []
+    board(ws, [auto.old], decisions=[{**item, "agreement": {"by": "host", "at": "10:24"}}])
+    [e] = auto.look()
+    assert (e["item"], e["text"]) == ("decisions/i-3", "[асистент] Рішення: Черга між API і складом")
+    assert auto.look() == []
+
+
+@scenario("auto-send-to-meet", "an item with a forbidden term is held for the host")
+def test_auto_held(ws, auto, monkeypatch):
+    monkeypatch.setattr(arch_meeting, "forbidden_terms", lambda ws: ["Northwind"])
+    auto(["question"])
+    new = {"id": "a-17", "at": "2026-12-22 10:25", "kind": "question", "text": "Коли Northwind здасть фронтенд?"}
+    board(ws, [new, auto.old])
+    assert auto.look() == [{"type": "meet/message-held", "item": "a-17",
+                            "reason": "Northwind — not for the customer's screen"}]
+    assert auto.look() == []
+    assert meet.view(arch_meeting.meet_events(ws))["items"]["a-17"].startswith("затримано: Northwind")
+    [e] = arch_meeting.meet_send(ws, {"item": "a-17", "text": "Коли буде фронтенд?"})       # the host rewords it
+    assert e["by"] == "host" and meet.view(arch_meeting.meet_events(ws))["items"]["a-17"] == "надсилається…"
+
+
+def test_advice_the_agent_rewrites_is_not_sent_twice(ws, auto):
+    auto(["question"])
+    first = {"at": "2026-12-22 10:25", "kind": "question", "text": "Хто веде довідник?"}
+    board(ws, [first, auto.old])
+    assert len(auto.look()) == 1
+    board(ws, [{**first, "text": "Хто веде довідник складів і з якого дня?"}, auto.old])
+    assert auto.look() == []
+    board(ws, [{**first, "text": "Зовсім інше питання?"}, {**first, "text": "Хто веде довідник складів і з якого дня?"},
+               auto.old])
+    assert [e["text"] for e in auto.look()] == []                    # still tied to the first one's rewrite: not sure, not sent
+    board(ws, [{**first, "at": "2026-12-22 10:26", "text": "Наступне питання?"}, auto.old])
+    assert len(auto.look()) == 1
+
+
+def test_an_item_still_being_written_or_unreadable_waits(ws, auto):
+    auto(["question", "risk"])
+    new = {"at": "2026-12-22 10:25", "kind": "question", "text": "Хто веде"}
+    board(ws, [new, auto.old])
+    _e, look = arch_meeting.meet_auto(ws, {})
+    board(ws, [{**new, "text": "Хто веде довідник?"}, auto.old])
+    events, look = arch_meeting.meet_auto(ws, look)
+    assert events == []
+    assert [e["text"] for e in arch_meeting.meet_auto(ws, look)[0]] == ["[асистент] Питання: Хто веде довідник?"]
+    (ws / "advice.yaml").write_text("- {at: '2026-12-22 10:30', kind: question, text: 'x")
+    assert auto.look() == []                                         # «advice.yaml не читається» is not a risk to send
+
+
+def test_items_met_without_a_call_are_not_kept_for_later(ws, auto):
+    auto(["question"])
+    arch_meeting.meet_append(ws, [{"type": "meet/tab-unlinked", "meeting_code": CALL}])
+    board(ws, [{"at": "2026-12-22 10:25", "kind": "question", "text": "Без дзвінка"}, auto.old])
+    assert auto.look() == []
+    arch_meeting.meet_append(ws, [LINKED])
+    assert auto.look() == []
+
+
+# --- cancel-meet-message ----------------------------------------------------------------------------------------------
+
+@scenario("cancel-meet-message", "the host stops an automatic message before it leaves")
+def test_cancel():
+    s = state(AUTO, LINKED, queued("m-2", "a-15", by="auto", not_before="10:21:15"))
+    [e] = meet.decide_cancel(s, {"message": "m-2", "at": "10:21:09"})
+    assert e == {"type": "meet/message-cancelled", "message": "m-2", "item": "a-15"}
+    after = meet.evolve(s, e)
+    assert meet.next_message(after, "10:22:00") is None
+    assert meet.decide_auto(after, {"item": "a-15", "kind": "question", "text": "x", "at": "10:22:00"}) == []
+
+
+@scenario("cancel-meet-message", "a message the extension has taken cannot be stopped")
+def test_cancel_too_late():
+    refused("conflict", meet.decide_cancel, state(AUTO, LINKED, queued("m-2"), {"type": "meet/message-taken",
+                                                                                "message": "m-2"}), {"message": "m-2"})
+
+
 # --- deliver-meet-message ---------------------------------------------------------------------------------------------
 
 @scenario("deliver-meet-message", "the extension types the message into the call's chat and reports it sent")
@@ -239,6 +383,9 @@ def test_deliver():
 def test_deliver_waits():
     s = state(ON, LINKED, queued("m-2", not_before="10:21:15"))
     assert meet.decide_deliver(s, {"message": "m-2", "at": "10:21:09"}) == []
+    assert meet.next_message(s, "10:21:09") is None and meet.next_message(s, "10:21:15")["message"] == "m-2"
+    by_hand = {**s, "messages": {**s["messages"], "m-3": {"message": "m-3", "status": "queued"}}}
+    assert meet.next_message(by_hand, "10:21:09")["message"] == "m-3"        # it does not wait for the automatic one
     assert meet.decide_deliver(s, {"message": "m-2", "at": "10:21:15"})[0]["type"] == "meet/message-taken"
 
 
@@ -251,11 +398,11 @@ def test_deliver_no_box():
 @scenario("deliver-meet-message", "a message taken without a result is failed as unknown and never repeated by itself")
 def test_deliver_unknown():
     s = state(ON, LINKED, queued(), {"type": "meet/message-taken", "message": "m-1", "at": "10:31:00"})
-    assert meet.next_message(s) is None
+    assert meet.next_message(s, "9") is None
     [e] = meet.decide_deliver(s, {"message": "m-1", "timeout": "15 s"})
     assert e == {"type": "meet/message-failed", "message": "m-1", "reason": meet.UNKNOWN}
     after = {**s, **meet.evolve(s, e)}
-    assert meet.next_message(after) is None
+    assert meet.next_message(after, "9") is None
     assert meet.decide_deliver(after, {"message": "m-1", "seen_in_chat": True}) == []
 
 
@@ -356,3 +503,22 @@ def test_other_pages_and_other_computers_cannot_send(client, ws):
     assert arch_meeting.meet_state(ws)["messages"] == {} and arch_meeting.meet_state(ws)["link"]
     with TestClient(arch_meeting.make_app(ws, "sonnet", [], False), client=("192.0.2.7", 1)) as remote:
         assert remote.post("/meet/send", json=body).status_code == 403
+
+
+def test_automatic_sending_from_the_card(client, ws):
+    client.post("/meet/sending/on")
+    ask(client)
+    client.post("/meet/kind/question/on")
+    s = arch_meeting.meet_sending(ws)
+    assert s["auto"] and s["kinds"] == ["question"] and list(s["seen"]) == ["a-12", "decisions/i-3"]
+    arch_meeting.meet_append(ws, [queued("m-1", "a-15", by="auto", not_before="2999-01-01 10:21:15")])
+    client.app.state.bump()
+    page = client.get("/").text
+    assert "Піде в чат Meet" in page and "/meet/cancel/m-1" in page
+    assert ask(client).json() == {"message": None}
+    assert client.post("/meet/cancel/m-1", headers={"origin": "https://evil.example"}).status_code == 403
+    client.post("/meet/cancel/m-1")
+    assert "Піде в чат Meet" not in client.get("/").text and "скасовано" in json.dumps(
+        meet.view(arch_meeting.meet_events(ws)), ensure_ascii=False)
+    client.post("/meet/kind/question/off")
+    assert not arch_meeting.meet_sending(ws)["auto"] and arch_meeting.meet_sending(ws)["enabled"]

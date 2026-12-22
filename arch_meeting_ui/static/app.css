@@ -162,3 +162,6 @@ textarea { width: 100%; border: 1px solid var(--line); border-radius: 7px; paddi
 .meetbox { position: fixed; inset: 0; background: rgb(0 0 0 / .45); z-index: 60; display: grid; place-items: center; }
 .meetform { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 18px; width: min(620px, 92vw); }
 .meetform textarea { width: 100%; box-sizing: border-box; font: inherit; }
+.meetwait { position: fixed; right: 18px; bottom: 18px; width: min(520px, 90vw); z-index: 110; background: var(--panel); border: 2px solid var(--warn); border-radius: 8px; padding: 6px 10px; }
+.meetwait .row { justify-content: space-between; align-items: center; flex-wrap: nowrap; }
+.meetkinds label { display: inline-block; margin-right: 10px; }

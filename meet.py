@@ -5,11 +5,15 @@ extension (extension/) stands in the host's own Meet tab, asks the board for the
 and reports the result. .arch-meeting/meet.jsonl is the log; `state_of` folds it. A message is never repeated by
 itself: a wrong or a double one in a customer's chat cannot be taken back.
 
-`state_of`, `text_of`, `view` and the `decide_*` functions are pure.
+Automatic sending takes only items that appear while it is on and the call is linked: `seen` in meet.yaml holds every
+item it must not send (what stood on the board when it was switched on, and what it has dealt with since).
+
+`state_of`, `text_of`, `auto_items`, `auto_new`, `view` and the `decide_*` functions are pure.
 """
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import os
 import re
@@ -27,6 +31,7 @@ MEETING_CODE = re.compile(r"[a-z]{3}-[a-z]{4}-[a-z]{3}")
 SILENT_S = 15              # without a word from the extension: the tab is gone, a taken message has no result
 MAX_TEXT = 4000            # what Meet's own chat box takes (trial of 2026-12-22)
 WAIT_S = 30                # a message nobody has taken by then is failed, so it cannot appear much later
+DELAY_S = 10               # an automatic message waits this long for «Не надсилати»
 UNKNOWN = "unknown: check the chat before sending again"
 OFF = {"enabled": False, "auto": False, "kinds": []}
 
@@ -155,6 +160,65 @@ def find(data: dict, ref: str) -> tuple[str | None, dict]:
     raise DomainError("not-found", f"no item {ref}")
 
 
+# --- auto-send-to-meet, cancel-meet-message ---------------------------------------------------------------------------
+
+def auto_items(data: dict) -> dict[str, dict]:
+    """Every item of the board by reference: its kind for automatic sending (None: not by itself, such as a decision
+    the host has not confirmed), its message, and `origin`, which an advice item keeps when the agent rewrites it."""
+    lang, out = data["language"], {}
+    mark = lg.MEET[lang]["assistant"]
+    for a in data["advice"]:
+        kind = a.get("kind") if a.get("at") and a.get("kind") in KINDS else None    # no time: not written by the agent
+        out[advice_id(a)] = {"kind": kind, "text": f"{mark} {text_of(None, a, lang)}",
+                             "origin": "|".join(str(a.get(k)) for k in ("at", "variant", "kind"))}
+    for sec in lg.relabel(data["sections"], lang):
+        for i in sec["items"]:
+            kind = {"decisions": "agreed-decision" if i.get("agreed") else None,
+                    "action-items": "action-item"}.get(sec["id"]) if i["status"] == "open" else None
+            out[f"{sec['id']}/{i['id']}"] = {"kind": kind, "origin": "", "text":
+                                             f"{mark} {text_of(sec['id'], {**i, 'section_title': sec['title']}, lang)}"}
+    return out
+
+
+def auto_new(items: dict[str, dict], seen: dict[str, str], kinds: list[str]) -> tuple[list[str], list[str]]:
+    """The items of the chosen kinds not dealt with yet: (new ones, rewritten ones). An advice item is a rewrite when
+    one with the same time, tab and kind was dealt with and is no longer on the board: its first text may already be
+    in the chat."""
+    fresh = [r for r, i in items.items() if i["kind"] in kinds and r not in seen]
+    gone = {origin for r, origin in seen.items() if origin and r not in items}
+    return [r for r in fresh if items[r]["origin"] not in gone], [r for r in fresh if items[r]["origin"] in gone]
+
+
+def _later(at: str, seconds: int) -> str:
+    form = "%Y-%m-%d %H:%M:%S" if len(at) > 8 else "%H:%M:%S"
+    return (datetime.datetime.strptime(at, form) + datetime.timedelta(seconds=seconds)).strftime(form)
+
+
+def decide_auto(state: dict, command: dict) -> list[dict]:
+    """command: item, kind, text (with the assistant's mark), at. What a person would be refused is held for the host."""
+    sending, link = state["sending"], state["link"]
+    if not (sending["enabled"] and sending["auto"] and command["kind"] in sending["kinds"]
+            and link and link["chat"] == "available"):
+        return []
+    if any(m.get("item") == command["item"] for m in state["messages"].values()):
+        return []
+    try:
+        [queued] = decide_send(state, {k: command[k] for k in ("item", "text", "at")})
+    except DomainError as exc:
+        return [{"type": "meet/message-held", "item": command["item"], "reason": exc.message}]
+    return [{**queued, "by": "auto", "not_before": _later(command["at"], DELAY_S)}]
+
+
+def decide_cancel(state: dict, command: dict) -> list[dict]:
+    _host_only(command)
+    m = state["messages"].get(command["message"])
+    if not m:
+        raise DomainError("not-found", f"no message {command['message']}")
+    if m["status"] != "queued":
+        raise DomainError("conflict", "запізно: повідомлення вже передано в чат")
+    return [{"type": "meet/message-cancelled", "message": m["message"], "item": m["item"]}]
+
+
 # --- send-to-meet, deliver-meet-message -------------------------------------------------------------------------------
 
 def decide_send(state: dict, command: dict) -> list[dict]:
@@ -203,10 +267,12 @@ def decide_deliver(state: dict, command: dict) -> list[dict]:
     return taken
 
 
-def next_message(state: dict) -> dict | None:
-    """The oldest message that waits, one at a time: nothing new while one is being typed."""
-    waiting = [m for m in state["messages"].values() if m["status"] in ("queued", "taken")]
-    return waiting[0] if waiting and waiting[0]["status"] == "queued" else None
+def next_message(state: dict, at: str) -> dict | None:
+    """The oldest message whose time has come, one at a time: nothing new while one is being typed."""
+    messages = state["messages"].values()
+    if any(m["status"] == "taken" for m in messages):
+        return None
+    return next((m for m in messages if m["status"] == "queued" and m.get("not_before", "") <= at), None)
 
 
 def overdue(state: dict, silent_s: float, age_s) -> list[dict]:
@@ -218,7 +284,7 @@ def overdue(state: dict, silent_s: float, age_s) -> list[dict]:
     for m in state["messages"].values():
         if m["status"] == "taken" and age_s(m["at"]) > SILENT_S:
             out.append({"type": "meet/message-failed", "message": m["message"], "reason": UNKNOWN})
-        elif m["status"] == "queued" and age_s(m["at"]) > WAIT_S:
+        elif m["status"] == "queued" and age_s(m.get("not_before") or m["at"]) > WAIT_S:
             out.append({"type": "meet/message-failed", "message": m["message"], "reason": "дзвінок не відповів"})
     return out
 
@@ -229,14 +295,17 @@ def view(events: list[dict], sending: dict | None = None) -> dict:
     """The card and the mark on each item (its latest message)."""
     state = state_of(events, sending)
     s, link = state["sending"], state["link"]
-    items = {}
+    items = {e["item"]: f"затримано: {e['reason']}" for e in events if e["type"] == "meet/message-held"}
     for m in state["messages"].values():
         at = str(m.get("at") or "")[-8:][:5]
-        items[m["item"]] = {"sent": f"у чаті {at}", "queued": "надсилається…", "taken": "надсилається…",
+        wait = f"піде в чат о {m['not_before'][-8:]}" if m.get("not_before") else "надсилається…"
+        items[m["item"]] = {"sent": f"у чаті {at}", "queued": wait, "taken": "надсилається…", "cancelled": "скасовано",
                             "failed": f"не надіслано: {m.get('reason')}"}.get(m["status"], "")
-    items.update({e["item"]: f"затримано: {e['reason']}" for e in events if e["type"] == "meet/message-held"})
     card = {"enabled": s["enabled"]}
     if s["enabled"]:
         card.update(call=link["meeting_code"] if link else None, chat=link["chat"] if link else None,
                     auto=[lg.MEET["uk"]["auto"][k] for k in s["kinds"]] if s["auto"] else [])
-    return {"card": card, "buttons_on_items": s["enabled"], "items": items}
+    waiting = [{"id": m["message"], "text": m["text"], "at": m["not_before"][-8:]}
+               for m in state["messages"].values() if m["status"] == "queued" and m.get("not_before")]
+    return {"card": card, "buttons_on_items": s["enabled"], "items": items, "waiting": waiting,
+            "kinds": [{"id": k, "label": lg.MEET["uk"]["auto"][k], "on": k in s["kinds"]} for k in KINDS]}
