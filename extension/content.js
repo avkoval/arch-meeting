@@ -25,7 +25,7 @@
     return {error: 'chat box not found'};
   }
 
-  const here = chat => ({chat, ...(MeetChat.box() && {pictures: false})});       // Meet's own chat takes no pictures
+  const here = chat => ({chat, pictures: !MeetChat.box()});                      // Meet's own chat takes no pictures
 
   let linked = null;
   addEventListener('pagehide', () => linked && ask({meeting_code: linked, left: true}));

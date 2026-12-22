@@ -381,5 +381,6 @@ with the project if the team wants it there.
 | Attaching a session is refused | **Відключити** in the agent panel, then reconnect |
 | **Чат Meet**: «Дзвінок не підключено» | click the extension's icon, it says why: «Невірний код», «Дошка не відповідає на порту …», «Надсилання на дошці вимкнено». No change after joining: reload the Meet tab |
 | **Чат Meet**: «поле чату не знайдено» | open the chat panel in Meet; if it stays, reload the extension and the tab. The organiser may have closed the chat |
+| **Чат Meet**: «розширення застаріле» | press the reload arrow of the extension on the extensions page, then reload the Meet tab |
 | **Чат Meet**: the popup names another call | one board serves one call at a time: leave the other call, or close its tab and wait 15 s |
 | A diagram shows as source text | `arch-meeting check WS` lists the errors |

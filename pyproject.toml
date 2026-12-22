@@ -1,6 +1,6 @@
 [project]
 name = "arch-meeting"
-version = "0.19.0"
+version = "0.19.1"
 description = "Live architecture-discussion board: variants as tabs, diagrams rendered locally, an AI agent following the meeting"
 readme = "README.md"
 license = "MIT"

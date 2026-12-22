@@ -100,7 +100,8 @@ def decide_set_sending(state: dict, command: dict) -> list[dict]:
 
 def decide_link(state: dict, command: dict) -> list[dict]:
     """state also has `code` (the pairing code); command: token, meeting_code, chat (available | disabled), browser,
-    pictures: false when the open chat is Meet's own, which takes none; or left: true when the host has left the call."""
+    pictures (false: the open chat is Meet's own, which takes none; an extension from before pictures does not say); or
+    left: true when the host has left the call."""
     link, code = state["link"], command.get("meeting_code")
     if not command.get("left") and not secrets.compare_digest(str(command.get("token")), state["code"]):
         raise DomainError("forbidden", "wrong pairing code")
@@ -113,7 +114,7 @@ def decide_link(state: dict, command: dict) -> list[dict]:
     if link and link["meeting_code"] != code:
         raise DomainError("conflict", f"the board is linked to {link['meeting_code']}")
     chat = "available" if command.get("chat") == "available" else "disabled"
-    now = {"meeting_code": code, "chat": chat, **({"pictures": False} if command.get("pictures") is False else {})}
+    now = {"meeting_code": code, "chat": chat, **({"pictures": bool(command["pictures"])} if "pictures" in command else {})}
     if link == now:
         return []
     return [{"type": "meet/tab-linked", **now,
@@ -250,7 +251,10 @@ def decide_send(state: dict, command: dict) -> list[dict]:
         raise DomainError("conflict", f"у дзвінку {link['meeting_code']} не знайдено поле чату: відкрийте панель чату в Meet")
     if not text:
         raise DomainError("invalid", "порожнє повідомлення")
-    if command.get("picture") and link.get("pictures") is False:
+    if command.get("picture") and "pictures" not in link:         # it would type the title and leave the picture out
+        raise DomainError("conflict", "розширення застаріле й не надсилає картинок: оновіть його на сторінці розширень "
+                                      "браузера й перезавантажте вкладку Meet")
+    if command.get("picture") and not link["pictures"]:
         raise DomainError("conflict", "цей чат Meet не приймає картинок: покажіть діаграму кнопкою «На екран»")
     if len(text) > MAX_TEXT:
         raise DomainError("invalid", f"повідомлення довше за {MAX_TEXT} знаків: {len(text)}")

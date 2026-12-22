@@ -239,7 +239,7 @@ def test_send_edited(ws):
 def test_send_diagram(ws):
     with_pictures(ws)
     arch_meeting.meet_set_sending(ws, {"enabled": True})
-    arch_meeting.meet_append(ws, [LINKED])
+    arch_meeting.meet_append(ws, [{**LINKED, "pictures": True}])
     ref = "proposal-queue/10-inside.d2"
     refused("not-found", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга і склад"})
     refused("not-found", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга і склад"}, "../../board.yaml")
@@ -254,6 +254,8 @@ def test_a_term_inside_the_diagram_stops_it_and_meets_own_chat_takes_no_picture(
     arch_meeting.meet_set_sending(ws, {"enabled": True})
     arch_meeting.meet_append(ws, [LINKED])
     name, ref = arch_meeting.meet_picture(ws, png()), "proposal-queue/10-inside.d2"
+    assert "застаріле" in str(refused("conflict", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга"}, name))
+    arch_meeting.meet_append(ws, [{**LINKED, "pictures": True}])
     monkeypatch.setattr(arch_meeting, "forbidden_terms", lambda ws: ["Northwind"])
     assert "Northwind" in str(refused("conflict", arch_meeting.meet_send, ws, {"item": ref, "text": "Черга"}, name))
     monkeypatch.setattr(arch_meeting, "forbidden_terms", lambda ws: [])
@@ -607,14 +609,14 @@ def test_a_picture_from_the_page_to_the_extension(ws, tmp_path, monkeypatch):
     with TestClient(arch_meeting.make_app(ws, "sonnet", [], False), base_url="http://127.0.0.1:8790", client=LOCALHOST,
                     headers={"datastar-request": "true"}) as client:
         client.post("/meet/sending/on")
-        ask(client)
+        ask(client, pictures=True)
         assert client.get("/").text.count("Надіслати в Meet</button>") == 3              # advice, diagram, frame
         assert client.post("/meet/picture", content=png(), headers={"origin": "https://evil.example"}).status_code == 403
         assert client.post("/meet/picture", content=b"x").status_code == 400
         name = client.post("/meet/picture", content=png()).text
         client.post("/meet/send", json={"meetitem": "proposal-queue/10-inside.d2", "meettext": "Черга", "meetpng": name})
-        message = ask(client).json()["message"]
+        message = ask(client, pictures=True).json()["message"]
         assert (message["picture"]["name"], base64.b64decode(message["picture"]["data"])) == ("10-inside.png", png())
-        ask(client, result={"message": "m-1", "error": "чат не прийняв картинку"})
+        ask(client, pictures=True, result={"message": "m-1", "error": "чат не прийняв картинку"})
         client.post("/meet/send", json={"meetitem": "s-6", "meettext": "Екран 10:03"})
-        assert ask(client).json()["message"]["picture"]["name"] == "s-6.png"
+        assert ask(client, pictures=True).json()["message"]["picture"]["name"] == "s-6.png"
